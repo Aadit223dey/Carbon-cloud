@@ -8,29 +8,45 @@ import httpx
 
 
 VOICE_PRESETS: dict[str, dict[str, str]] = {
-    "ryan": {"voice": "en-GB-RyanNeural", "rate": "+4%", "pitch": "-2Hz", "label": "Ryan (Jarvis UK)", "gender": "male", "accent": "uk"},
-    "sonia": {"voice": "en-GB-SoniaNeural", "rate": "+2%", "pitch": "+0Hz", "label": "Sonia (UK Clear)", "gender": "female", "accent": "uk"},
-    "prabhat": {"voice": "en-IN-PrabhatNeural", "rate": "+3%", "pitch": "-1Hz", "label": "Prabhat (Indian EN)", "gender": "male", "accent": "in"},
-    "neerja": {"voice": "en-IN-NeerjaNeural", "rate": "+2%", "pitch": "+0Hz", "label": "Neerja (Indian EN)", "gender": "female", "accent": "in"},
-    "thomas": {"voice": "en-GB-ThomasNeural", "rate": "+2%", "pitch": "+0Hz", "label": "Thomas (UK Neutral)", "gender": "male", "accent": "uk"},
-    "guy": {"voice": "en-US-GuyNeural", "rate": "+3%", "pitch": "-1Hz", "label": "Guy (US Sharp)", "gender": "male", "accent": "us"},
+    "ryan": {"voice": "en-GB-RyanNeural", "rate": "+0%", "pitch": "+0Hz", "label": "Ryan (Neutral UK)", "gender": "male", "accent": "uk"},
+    "thomas": {"voice": "en-GB-ThomasNeural", "rate": "+0%", "pitch": "+0Hz", "label": "Thomas (Neutral UK)", "gender": "male", "accent": "uk"},
+    "sonia": {"voice": "en-GB-SoniaNeural", "rate": "+0%", "pitch": "+0Hz", "label": "Sonia (UK)", "gender": "female", "accent": "uk"},
+    "prabhat": {"voice": "en-IN-PrabhatNeural", "rate": "+0%", "pitch": "+0Hz", "label": "Prabhat (Indian EN)", "gender": "male", "accent": "in"},
+    "neerja": {"voice": "en-IN-NeerjaNeural", "rate": "+0%", "pitch": "+0Hz", "label": "Neerja (Indian EN)", "gender": "female", "accent": "in"},
+    "guy": {"voice": "en-US-GuyNeural", "rate": "+0%", "pitch": "+0Hz", "label": "Guy (US)", "gender": "male", "accent": "us"},
 }
 
-VOICE_CYCLE_ORDER = ["ryan", "sonia", "prabhat", "neerja", "thomas", "guy"]
+# Common voice-transcription aliases (e.g., "Nidus" / "Neeraj" -> Neerja)
+VOICE_ALIASES: dict[str, str] = {
+    "nidus": "neerja",
+    "nidas": "neerja",
+    "neeraj": "neerja",
+    "nirja": "neerja",
+    "neera": "neerja",
+    "nisha": "neerja",
+    "prabhath": "prabhat",
+    "prabat": "prabhat",
+    "sonya": "sonia",
+    "tomas": "thomas",
+    "brian": "ryan",
+    "default": "ryan",
+    "reset": "ryan",
+}
+
+VOICE_CYCLE_ORDER = ["ryan", "thomas", "sonia", "prabhat", "neerja", "guy"]
 
 
 class CloudNeuralVoiceEngine:
     """
     Carbon Mark-5 Cloud Neural Voice Engine (`edge-tts` in-memory MP3 synthesis).
-    Mirrors Desktop `RealAcousticVoiceEngine` (`en-GB-RyanNeural`, `+4%`, `-2Hz`)
-    and supports natural live voice switching ("change your voice", "female voice", "Indian voice").
+    Default voice is strictly Ryan Neutral (`en-GB-RyanNeural`, `+0%`, `+0Hz`).
     """
 
     def __init__(
         self,
         voice: str = "en-GB-RyanNeural",
-        rate: str = "+4%",
-        pitch: str = "-2Hz",
+        rate: str = "+0%",
+        pitch: str = "+0Hz",
         groq_api_key: str = "",
     ) -> None:
         self.voice = (os.getenv("CARBON_VOICE") or voice).strip()
@@ -64,18 +80,24 @@ class CloudNeuralVoiceEngine:
     def set_voice_by_name(self, name_or_id: str) -> str:
         low = (name_or_id or "").strip().lower()
 
-        # 1. Exact or substring preset match (ryan, sonia, prabhat, neerja, thomas, guy)
+        # 1. Exact or whole-word preset match (ryan, thomas, sonia, prabhat, neerja, guy)
         for key, cfg in VOICE_PRESETS.items():
-            if key in low or cfg["voice"].lower() == low:
+            if re.search(r"\b" + re.escape(key) + r"\b", low) or cfg["voice"].lower() == low:
                 _, desc = self._apply_preset(key)
                 return desc
 
-        # 2. Combined accent + gender requests (e.g., "Indian female", "British male")
+        # 2. Alias / STT mishearing match (e.g., "nidus" -> "neerja", "default" -> "ryan")
+        for alias, target_key in VOICE_ALIASES.items():
+            if re.search(r"\b" + re.escape(alias) + r"\b", low):
+                _, desc = self._apply_preset(target_key)
+                return desc
+
+        # 3. Accent / gender requests
         want_indian = any(w in low for w in ("indian", "india", "hindi", "desi"))
         want_british = any(w in low for w in ("british", "uk", "jarvis", "england"))
         want_us = any(w in low for w in ("american", "us", "usa"))
-        want_female = any(w in low for w in ("female", "woman", "girl", "lady", "she", "her"))
-        want_male = any(w in low for w in ("male", "man", "boy", "deep", "deeper", "he", "him"))
+        want_female = any(w in low for w in ("female", "woman", "girl", "lady"))
+        want_male = any(w in low for w in ("male", "man", "boy", "deep", "deeper"))
 
         if want_indian and want_female:
             return self._apply_preset("neerja")[1]
@@ -89,7 +111,7 @@ class CloudNeuralVoiceEngine:
         if want_british and want_male:
             return self.cycle_next_voice(["ryan", "thomas"])[1]
         if want_british:
-            return self.cycle_next_voice(["ryan", "sonia", "thomas"])[1]
+            return self.cycle_next_voice(["ryan", "thomas", "sonia"])[1]
 
         if want_us:
             return self._apply_preset("guy")[1]
@@ -97,14 +119,14 @@ class CloudNeuralVoiceEngine:
         if want_female:
             return self.cycle_next_voice(["sonia", "neerja"])[1]
         if want_male:
-            return self.cycle_next_voice(["ryan", "prabhat", "thomas", "guy"])[1]
+            return self.cycle_next_voice(["ryan", "thomas", "prabhat", "guy"])[1]
 
-        # 3. Direct Edge-TTS voice ID (e.g., "en-AU-WilliamNeural")
+        # 4. Direct Edge-TTS voice ID
         if "neural" in low:
             self.voice = name_or_id.strip()
             return self.voice
 
-        # 4. Generic "next" / "change" / "another" / empty -> cycle to next distinct voice!
+        # 5. Generic "change your voice" / "next" -> cycle to next voice
         _, desc = self.cycle_next_voice()
         return desc
 
@@ -112,8 +134,9 @@ class CloudNeuralVoiceEngine:
         if not voice_name_or_id:
             return self.voice, self.rate, self.pitch
         low = voice_name_or_id.strip().lower()
+        mapped = VOICE_ALIASES.get(low, low)
         for key, cfg in VOICE_PRESETS.items():
-            if key == low or cfg["voice"].lower() == low:
+            if key == mapped or cfg["voice"].lower() == low:
                 return cfg["voice"], cfg["rate"], cfg["pitch"]
         return voice_name_or_id.strip(), self.rate, self.pitch
 
