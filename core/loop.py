@@ -69,15 +69,19 @@ class SelfLearningAgent:
     INSTANT_CHAT_BLOCKERS_RE = re.compile(
         r"\b(?:"
         r"search|explore|website|url|link|remember|forget|recall|earlier|previously|"
-        r"tasks|task|todo|remind|reminder|voice|ryan|thomas|sonia|prabhat|neerja|guy|"
+        r"tasks|task|todo|remind|reminder|voice|ryan|thomas|sonia|prabhat|neerja|nidus|guy|"
         r"smile|happy|surprised|expression|oled|skill|time|date|calculate|compute|simulate"
         r")\b|https?://",
         re.IGNORECASE,
     )
     VOICE_SWITCH_FAST_RE = re.compile(
         r"^(?:hey\s+carbon[,\s]+)?(?:can\s+you\s+|could\s+you\s+|please\s+|would\s+you\s+)?"
-        r"(?:change|switch|swap|set|use|try)\s+(?:your\s+|to\s+(?:a\s+|an\s+|the\s+)?)?"
-        r"(?:[a-z]+\s+){0,3}voice(?:\s+(?:to|into|for)\s+.+)?[?!.\s]*$",
+        r"(?:"
+        r"(?:change|switch|swap|set|use|try|reset)\s+(?:your\s+|to\s+(?:a\s+|an\s+|the\s+)?)?"
+        r"(?:[a-z]+\s+){0,3}voice(?:\s+(?:to|into|for)\s+.+)?"
+        r"|(?:change|switch|swap|set|use|try)\s+(?:to\s+)?"
+        r"(?:ryan|thomas|sonia|prabhat|neerja|nidus|nidas|neeraj|guy)(?:\s+neutral)?"
+        r")[?!.\s]*$",
         re.IGNORECASE,
     )
     CURRENT_FACT_RE = re.compile(

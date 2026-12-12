@@ -293,11 +293,11 @@
         <small>Synthesized in Cloud & streamed into 3D Orb FFT (say "change your voice" anytime)</small>
       </div>
       <select id="voiceSelect">
-        <option value="ryan">Ryan (Jarvis UK)</option>
-        <option value="thomas">Thomas (UK)</option>
+        <option value="ryan">Ryan (Neutral UK - Default)</option>
+        <option value="thomas">Thomas (Neutral UK)</option>
         <option value="sonia">Sonia (UK)</option>
         <option value="prabhat">Prabhat (Indian EN)</option>
-        <option value="neerja">Neerja (Indian EN)</option>
+        <option value="neerja">Neerja / Nidus (Indian EN)</option>
         <option value="guy">Guy (US)</option>
       </select>
     </div>
@@ -511,9 +511,21 @@
     if (audioCtx.state === 'suspended') audioCtx.resume();
   }
 
+  let playbackToken = 0;
+
   function stopAudioPlayback() {
+    playbackToken++;
     if (activeAudioEl) {
-      try { activeAudioEl.pause(); activeAudioEl.src = ''; } catch (_) {}
+      try {
+        // CRITICAL: Detach handlers BEFORE pausing/clearing src so Chrome never
+        // fires onerror -> browser female speechSynthesis after Edge-TTS ends!
+        activeAudioEl.onended = null;
+        activeAudioEl.onerror = null;
+        activeAudioEl.onplaying = null;
+        activeAudioEl.pause();
+        activeAudioEl.removeAttribute('src');
+        activeAudioEl.load();
+      } catch (_) {}
       activeAudioEl = null;
     }
     if (activeObjectUrl) {
@@ -535,6 +547,10 @@
   function playBase64AudioWithFFT(b64, mime, emotion, fallbackText) {
     stopAudioPlayback();
     ensureAudioCtx();
+    const myToken = playbackToken;
+    let startedPlaying = false;
+    let handledFailure = false;
+
     activeObjectUrl = base64ToBlobUrl(b64, mime);
     const audio = new Audio(activeObjectUrl);
     activeAudioEl = audio;
@@ -547,23 +563,31 @@
     setRobotState(emotion || 'SPEAK', true);
     stopBtn.classList.add('visible');
 
+    audio.onplaying = () => {
+      if (myToken !== playbackToken) return;
+      startedPlaying = true;
+      // Guarantee browser speechSynthesis is silent whenever Cloud Neural TTS plays
+      if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+    };
+
     audio.onended = () => {
+      if (myToken !== playbackToken) return;
       stopAudioPlayback();
       stopBtn.classList.remove('visible');
       setRobotState('IDLE', true);
     };
-    audio.onerror = () => {
+
+    const handlePlaybackFail = () => {
+      if (myToken !== playbackToken || startedPlaying || handledFailure) return;
+      handledFailure = true;
       stopAudioPlayback();
       stopBtn.classList.remove('visible');
       if (fallbackText) speakBrowserFallback(fallbackText, emotion);
       else setRobotState('IDLE', true);
     };
-    audio.play().catch(() => {
-      stopAudioPlayback();
-      stopBtn.classList.remove('visible');
-      if (fallbackText) speakBrowserFallback(fallbackText, emotion);
-      else setRobotState('IDLE', true);
-    });
+
+    audio.onerror = handlePlaybackFail;
+    audio.play().catch(handlePlaybackFail);
   }
 
   function speakBrowserFallback(text, emotion) {

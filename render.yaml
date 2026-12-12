@@ -20,9 +20,9 @@ services:
       - key: CARBON_VOICE
         value: en-GB-RyanNeural
       - key: CARBON_VOICE_RATE
-        value: "+4%"
+        value: "+0%"
       - key: CARBON_VOICE_PITCH
-        value: "-2Hz"
+        value: "+0Hz"
       - key: GEMINI_API_KEY
         sync: false
       - key: GROQ_API_KEY

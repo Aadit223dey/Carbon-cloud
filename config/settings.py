@@ -42,8 +42,8 @@ class Settings(BaseSettings):
 
     # Cloud Neural Text-to-Speech (Matches Carbon Desktop Mark 5 edge-tts engine)
     carbon_voice: str = Field(default="en-GB-RyanNeural", alias="CARBON_VOICE")
-    carbon_voice_rate: str = Field(default="+4%", alias="CARBON_VOICE_RATE")
-    carbon_voice_pitch: str = Field(default="-2Hz", alias="CARBON_VOICE_PITCH")
+    carbon_voice_rate: str = Field(default="+0%", alias="CARBON_VOICE_RATE")
+    carbon_voice_pitch: str = Field(default="+0Hz", alias="CARBON_VOICE_PITCH")
 
     # Verified Working Fallback Pools ONLY
     nvidia_fast_models: str = Field(
