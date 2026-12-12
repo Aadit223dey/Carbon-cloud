@@ -1,0 +1,33 @@
+services:
+  - type: web
+    name: carbon-cloud-mark5
+    runtime: docker
+    plan: free
+    region: singapore
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: PORT
+        value: "10000"
+      - key: CARBON_DATA_DIR
+        value: /tmp/carbon_data
+      - key: PLANNER_PROVIDER
+        value: hybrid
+      - key: GROQ_STT_MODEL
+        value: whisper-large-v3
+      - key: GROQ_STT_FALLBACK_MODEL
+        value: whisper-large-v3-turbo
+      - key: CARBON_VOICE
+        value: en-GB-RyanNeural
+      - key: CARBON_VOICE_RATE
+        value: "+4%"
+      - key: CARBON_VOICE_PITCH
+        value: "-2Hz"
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: NVIDIA_API_KEY
+        sync: false
+      - key: TAVILY_API_KEY
+        sync: false

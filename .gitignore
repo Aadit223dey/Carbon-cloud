@@ -1,0 +1,9 @@
+.env
+__pycache__/
+*.pyc
+data/chroma_db/
+data/episodic.db
+data/episodic.db-*
+data/workspace/*
+!data/user_profile.json
+!data/neural_router_v3.npz
