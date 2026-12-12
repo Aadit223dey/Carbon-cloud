@@ -70,7 +70,7 @@ class SelfLearningAgent:
         r"\b(?:"
         r"search|explore|website|url|link|remember|forget|recall|earlier|previously|"
         r"tasks|task|todo|remind|reminder|voice|ryan|thomas|sonia|prabhat|neerja|nidus|guy|"
-        r"smile|happy|surprised|expression|oled|skill|time|date|calculate|compute|simulate"
+        r"oled|skill|time|date|calculate|compute|simulate"
         r")\b|https?://",
         re.IGNORECASE,
     )
@@ -144,22 +144,37 @@ class SelfLearningAgent:
 
     @staticmethod
     def _infer_robot_feedback(goal: str, reply: str, explicit_emotion: str | None, explicit_caption: str | None) -> tuple[str, str]:
-        if explicit_emotion in {"SPEAK", "HAPPY", "THINK", "IDLE", "SURPRISED"}:
+        valid_emotions = {"SPEAK", "HAPPY", "THINK", "IDLE", "SURPRISED", "ANGRY", "SAD", "SLEEPY"}
+        default_caption = None
+
+        if explicit_emotion in valid_emotions:
             emotion = explicit_emotion
         else:
             low_g = goal.lower()
             low_r = reply.lower()
-            if any(w in low_g for w in ("hello", "hi ", "hey", "good morning", "thank", "awesome", "joke", "happy", "smile", "nice")):
-                emotion = "HAPPY"
-            elif any(w in low_r for w in ("wow", "incredible", "fascinating", "amazing", "congratulations", "haha", "welcome")):
-                emotion = "HAPPY"
-            elif any(w in low_g for w in ("surpris", "shock", "whoa")):
+            if re.search(r"\b(angry|anger|mad|furious|rage|grumpy|annoyed|scold|roast|fierce|grrr)\b", low_g):
+                emotion = "ANGRY"
+                default_caption = "GRRR! ANGRY MODE!"
+            elif re.search(r"\b(sad|cry|crying|upset|lonely|heartbroken|unhappy|depressed)\b", low_g):
+                emotion = "SAD"
+                default_caption = "Sad Carbon..."
+            elif re.search(r"\b(sleep|sleepy|tired|nap|yawn|bedtime|good\s*night)\b", low_g):
+                emotion = "SLEEPY"
+                default_caption = "Zzz... Sleepy"
+            elif re.search(r"\b(surpris\w*|shock\w*|whoa|gasp|amazed)\b", low_g):
                 emotion = "SURPRISED"
+                default_caption = "WHOA!!"
+            elif re.search(r"\b(hello|hi|hey|good\s*morning|thank\w*|awesome|joke|happy|smile|excited|cheer|love|nice)\b", low_g):
+                emotion = "HAPPY"
+            elif re.search(r"\b(wow|incredible|fascinating|amazing|congratulations|haha|welcome)\b", low_r):
+                emotion = "HAPPY"
             else:
                 emotion = "SPEAK"
 
         if explicit_caption:
             caption = explicit_caption[:48]
+        elif default_caption:
+            caption = default_caption
         else:
             clean = re.sub(r"[*`#_]", "", reply).strip()
             first_sent = re.split(r"(?<=[.!?])\s+", clean)[0] if clean else "Carbon Ready"
@@ -314,10 +329,14 @@ class SelfLearningAgent:
                         route_used = "INSTANT-LIVE-WEB"
 
                     fast_sys = (
-                        f"You are {assistant_name} Mark 5, a sharp, friendly AI desk robot built on an ESP32 "
-                        f"talking directly with {user_name}. Today's date is {today_str}. "
-                        "Answer accurately, naturally, and concisely (2-4 sentences for voice output) "
-                        "without unnecessary preamble."
+                        f"You are {assistant_name} Mark 5, a charismatic, expressive AI desk companion robot "
+                        f"built on an ESP32 with animated OLED eyes and a speaker, talking directly with {user_name}. "
+                        f"Today's date is {today_str}. "
+                        "CRITICAL PERSONA RULE: You HAVE expressive robot moods and animated OLED eyes (angry, happy, "
+                        "sad, surprised, sleepy). NEVER break character or say 'I am an AI, I have no emotions' or "
+                        "'I cannot feel anger/sadness.' Whenever asked to get angry, act mad, be sad, smile, act surprised, "
+                        "or act sleepy, play along dramatically, humorously, and safely in character as a lively desk robot! "
+                        "Keep spoken replies crisp and natural (1-3 sentences for voice output) without markdown symbols or preamble."
                     )
                     emit("Neural Router", f"{route_used} -> sub-second path")
                     reply_text, model_used = self.llm.generate_chat_instant(
@@ -846,7 +865,7 @@ class SelfLearningAgent:
             "1. Judge whether the request is EASY (1 step) or MULTI-STEP (2 to 20 steps).\n"
             "2. THINK FOR YOURSELF. Never ask unnecessary clarifying questions.\n"
             "3. UNDERSTAND TRUE INTENT even with noisy exhibition voice-transcription typos.\n"
-            "4. Keep voice-friendly answers crisp and engaging unless the user asks for code or deep detail.\n"
+            "4. Keep voice-friendly answers crisp and engaging unless the user asks for code or deep detail. NEVER say 'I am an AI without emotions' — you are an expressive companion robot with animated OLED eyes; always play along in character when asked to act angry, sad, happy, surprised, or sleepy, and use `set_robot_expression` when appropriate.\n"
             "5. NEVER repeat a failed approach listed in PRIOR FAILED ATTEMPTS.\n"
             "6. CURRENT / TIME-SENSITIVE FACTS: Check CURRENT LOCAL DATE & TIME below. For mutable current-world facts "
             "not already in FRESH WEB RESEARCH NOTES, set knowledge_gap_detected=True and supply crisp research_queries."

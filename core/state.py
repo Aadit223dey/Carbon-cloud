@@ -135,5 +135,5 @@ class AgentRunResult(BaseModel):
     route_used: str = "SMART-FAST"
     model_used: str = ""
     latency_ms: int = 0
-    robot_emotion: Literal["SPEAK", "HAPPY", "THINK", "IDLE", "SURPRISED"] = "SPEAK"
+    robot_emotion: Literal["SPEAK", "HAPPY", "THINK", "IDLE", "SURPRISED", "ANGRY", "SAD", "SLEEPY"] = "SPEAK"
     oled_caption: str = ""

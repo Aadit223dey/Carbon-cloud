@@ -38,6 +38,9 @@
   #edgeGlow.state-SPEAK     { box-shadow: inset 0 0 46px rgba(56, 189, 248, 0.58); }
   #edgeGlow.state-HAPPY     { box-shadow: inset 0 0 46px rgba(245, 158, 11, 0.52); }
   #edgeGlow.state-SURPRISED { box-shadow: inset 0 0 48px rgba(251, 113, 133, 0.54); }
+  #edgeGlow.state-ANGRY     { box-shadow: inset 0 0 58px rgba(239, 68, 68, 0.72); }
+  #edgeGlow.state-SAD       { box-shadow: inset 0 0 46px rgba(59, 130, 246, 0.52); }
+  #edgeGlow.state-SLEEPY    { box-shadow: inset 0 0 40px rgba(99, 102, 241, 0.38); }
 
   /* Subtle Linear obsidian grid backdrop */
   .bg-grid {
@@ -321,6 +324,9 @@
         <button class="small-btn" onclick="window.testBle('THINK')">THINK</button>
         <button class="small-btn" onclick="window.testBle('SPEAK')">SPEAK</button>
         <button class="small-btn" onclick="window.testBle('HAPPY')">HAPPY</button>
+        <button class="small-btn" onclick="window.testBle('ANGRY')">ANGRY</button>
+        <button class="small-btn" onclick="window.testBle('SAD')">SAD</button>
+        <button class="small-btn" onclick="window.testBle('SLEEPY')">SLEEPY</button>
         <button class="small-btn" onclick="window.testBleText('Hello Judges!')">OLED Hi</button>
       </div>
     </div>
@@ -399,6 +405,9 @@
     SPEAK:     { c1: [56, 189, 248],  c2: [59, 130, 246],  speed: 1.65, label: 'SPEAKING' },
     HAPPY:     { c1: [251, 191, 36],  c2: [245, 158, 11],  speed: 1.40, label: 'HAPPY' },
     SURPRISED: { c1: [251, 113, 133], c2: [244, 63, 94],   speed: 1.80, label: 'SURPRISED' },
+    ANGRY:     { c1: [239, 68, 68],   c2: [185, 28, 28],   speed: 2.45, label: 'ANGRY MODE' },
+    SAD:       { c1: [96, 165, 250],  c2: [37, 99, 235],   speed: 0.40, label: 'SAD MODE' },
+    SLEEPY:    { c1: [129, 140, 248], c2: [67, 56, 202],   speed: 0.25, label: 'SLEEPY · ZZZ' },
   };
 
   function setRobotState(state, pushBle = true) {

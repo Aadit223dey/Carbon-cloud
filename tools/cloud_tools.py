@@ -139,7 +139,7 @@ class CloudToolkit:
 
             if tool_name == "set_robot_expression":
                 emo = str(args.get("emotion", "HAPPY")).upper().strip()
-                if emo not in {"HAPPY", "SURPRISED", "THINK", "SPEAK", "IDLE"}:
+                if emo not in {"HAPPY", "ANGRY", "SAD", "SURPRISED", "SLEEPY", "THINK", "SPEAK", "IDLE"}:
                     emo = "HAPPY"
                 oled_text = str(args.get("oled_text", "")).strip()[:48]
                 self.last_robot_emotion = emo
