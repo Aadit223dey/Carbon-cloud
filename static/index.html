@@ -470,12 +470,12 @@
 
       try {
         const txChar = await service.getCharacteristic(BLE_TX_CHAR_UUID);
-        await txChar.startNotifications();
-        txChar.addEventListener('characteristicvaluechanged', (ev) => {
+        // [Disabled by Carbon Mark 5 — one-way BLE only] await txChar.startNotifications();
+        // [Disabled by Carbon Mark 5 — one-way BLE only] txChar.addEventListener('characteristicvaluechanged', (ev) => {
           const msg = new TextDecoder().decode(ev.target.value).trim();
           if (msg.startsWith('TOUCH')) {
             setRobotState('HAPPY', false);
-            appendMessage('bot', 'Hey! You tapped my D4 touch sensor — ask me anything!', 'ESP32 TOUCH:D4');
+            // [Disabled by Carbon Mark 5 — one-way BLE only] appendMessage('bot', 'Hey! You tapped my D4 touch sensor — ask me anything!', 'ESP32 TOUCH:D4');
             setTimeout(() => { if (!isBusy) setRobotState('IDLE', false); }, 2500);
           }
         });
@@ -1097,5 +1097,61 @@
   }).catch(() => {});
 })();
 </script>
+  <script src="/static/carbon_ble_patch.js"></script>
+
+<!-- CARBON_MARK5_ORB_PATCH -->
+<script>
+(function () {
+  const CONNECTED_PROMPT = "Now your device is connected to Carbon — please give a command or voice input right from your device.";
+
+  function findStatusElement() {
+    return (
+      document.getElementById("status-text") ||
+      document.getElementById("status") ||
+      document.getElementById("hud-status") ||
+      document.getElementById("carbon-status") ||
+      document.querySelector(".status-text, .status, #voice-status, [data-status]")
+    );
+  }
+
+  function isCarbonConnected() {
+    try {
+      if (typeof window.bleConnected !== "undefined" && window.bleConnected) return true;
+      if (typeof bleConnected !== "undefined" && bleConnected) return true;
+      if (typeof bleDevice !== "undefined" && bleDevice && bleDevice.gatt && bleDevice.gatt.connected) return true;
+      if (typeof rxChar !== "undefined" && rxChar) return true;
+    } catch (_) {}
+    return false;
+  }
+
+  function attachOrbPrompt() {
+    const orb =
+      document.getElementById("orb") ||
+      document.getElementById("orb-container") ||
+      document.getElementById("orbCanvas") ||
+      document.querySelector(".orb, #mic-btn, #voice-btn, canvas");
+    if (!orb || orb.dataset.carbonMark5Bound) return;
+    orb.dataset.carbonMark5Bound = "1";
+
+    orb.addEventListener(
+      "click",
+      function () {
+        if (isCarbonConnected()) {
+          const el = findStatusElement();
+          if (el) el.textContent = CONNECTED_PROMPT;
+        }
+      },
+      true
+    );
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", attachOrbPrompt);
+  } else {
+    attachOrbPrompt();
+  }
+})();
+</script>
+
 </body>
 </html>
