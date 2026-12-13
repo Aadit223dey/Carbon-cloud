@@ -20,6 +20,7 @@ from sandbox.executor import SandboxExecutor
 from tools.cloud_tools import CloudToolkit
 from tools.cloud_voice_tts import CloudNeuralVoiceEngine, VOICE_PRESETS
 from tools.web_researcher import WebResearcher
+from carbon_mood_helper import CARBON_MOOD_PROMPT, VALID_MOODS, extract_mood_and_text
 
 
 class CarbonCloudRuntime:
@@ -75,6 +76,10 @@ app = FastAPI(
     description="Carbon Mark 5 Self-Learning Autonomous Agent hosted on Hugging Face Spaces for ESP32 BLE Exhibition Robot.",
     version="5.0.0",
 )
+
+# --- CARBON MARK 5 MOOD PATCH ---
+from carbon_mood_engine import attach_mood_middleware as _attach_carbon_mood
+_attach_carbon_mood(app)
 
 app.add_middleware(
     CORSMiddleware,
