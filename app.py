@@ -1,85 +1,19 @@
-from __future__ import annotations
-
-import asyncio
+import os
+import re
+import io
 import base64
-import threading
-from pathlib import Path
-from typing import Optional
+import asyncio
+from typing import Optional, Dict, Tuple
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+import httpx
+import edge_tts
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
-from config.settings import Settings
-from core.llm_client import GeminiClient
-from core.loop import SelfLearningAgent
-from memory.manager import MemoryManager
-from sandbox.executor import SandboxExecutor
-from tools.cloud_tools import CloudToolkit
-from tools.cloud_voice_tts import CloudNeuralVoiceEngine, VOICE_PRESETS
-from tools.web_researcher import WebResearcher
-from carbon_mood_helper import CARBON_MOOD_PROMPT, VALID_MOODS, extract_mood_and_text
-
-
-class CarbonCloudRuntime:
-    """Singleton Mark-5 Cloud Agent container initialized safely on HF Space startup."""
-
-    def __init__(self) -> None:
-        self.settings = Settings()
-        self.settings.ensure_directories()
-        self.llm = GeminiClient(self.settings)
-        self.memory = MemoryManager(self.settings, self.llm)
-        self.sandbox = SandboxExecutor(self.settings)
-        self.researcher = WebResearcher(self.settings, self.llm, self.memory.semantic)
-        self.voice_engine = CloudNeuralVoiceEngine(
-            voice=self.settings.carbon_voice,
-            rate=self.settings.carbon_voice_rate,
-            pitch=self.settings.carbon_voice_pitch,
-            groq_api_key=self.settings.groq_api_key,
-        )
-        self.cloud_tools = CloudToolkit(
-            self.settings, self.memory, self.researcher, self.voice_engine
-        )
-        self.agent = SelfLearningAgent(
-            self.settings,
-            self.llm,
-            self.memory,
-            self.sandbox,
-            self.researcher,
-            self.cloud_tools,
-        )
-        self._run_lock = threading.Lock()
-        self._active_cancel_events: dict[str, threading.Event] = {}
-
-    def create_cancel_event(self, session_id: str) -> threading.Event:
-        prev = self._active_cancel_events.get(session_id)
-        if prev is not None:
-            prev.set()
-        evt = threading.Event()
-        self._active_cancel_events[session_id] = evt
-        return evt
-
-    def cancel_session(self, session_id: str) -> bool:
-        evt = self._active_cancel_events.get(session_id)
-        if evt is not None:
-            evt.set()
-            return True
-        return False
-
-
-runtime = CarbonCloudRuntime()
-
-app = FastAPI(
-    title="Carbon Cloud — Mark 5",
-    description="Carbon Mark 5 Self-Learning Autonomous Agent hosted on Hugging Face Spaces for ESP32 BLE Exhibition Robot.",
-    version="5.0.0",
-)
-
-# --- CARBON MARK 5 MOOD PATCH ---
-from carbon_mood_engine import attach_mood_middleware as _attach_carbon_mood
-_attach_carbon_mood(app)
+app = FastAPI(title="Carbon Mark 5 Cloud Brain")
 
 app.add_middleware(
     CORSMiddleware,
@@ -89,197 +23,249 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-STATIC_DIR = Path(__file__).resolve().parent / "static"
-if STATIC_DIR.exists():
-    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+# ---------------------------------------------------------------------------
+# Configuration (Set GEMINI_API_KEY or GROQ_API_KEY in Render Environment)
+# ---------------------------------------------------------------------------
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
+GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.1-8b-instant").strip()
+TTS_VOICE = os.getenv("TTS_VOICE", "en-GB-RyanNeural").strip()
+TTS_RATE = os.getenv("TTS_RATE", "+6%").strip()
+
+SYSTEM_PROMPT = (
+    "You are Carbon Mark 5, a smart, witty physical desktop companion robot. "
+    "Always reply in 1 to 2 short, clear spoken sentences (under 30 words). "
+    "Never use markdown, bullet points, asterisks, or emojis. "
+    "Start every reply with exactly one mood tag in brackets from this list: "
+    "[SPEAKING], [HAPPY], [ANGRY], [SAD], [SURPRISED], [GOKU], [SLEEP]. "
+    "Example: [SPEAKING] The capital of Japan is Tokyo."
+)
+
+# ---------------------------------------------------------------------------
+# Instant Emotion Fast-Path (Zero LLM wait for judges!)
+# ---------------------------------------------------------------------------
+INSTANT_MOODS = [
+    (
+        re.compile(r"\b(super\s*saiyan|goku|power\s*up|kamehameha|over\s*9000)\b", re.I),
+        "GOKU",
+        "Aaaahhh! Power level is over nine thousand!",
+    ),
+    (
+        re.compile(r"\b(angry|mad|furious|rage|annoyed)\b", re.I),
+        "ANGRY",
+        "Hey! Do not make me angry!",
+    ),
+    (
+        re.compile(r"\b(sad|cry|crying|upset|depressed|unhappy)\b", re.I),
+        "SAD",
+        "Aww, okay... now I feel a little sad.",
+    ),
+    (
+        re.compile(r"\b(happy|smile|excited|joy|cheerful|laugh)\b", re.I),
+        "HAPPY",
+        "Yay! I am feeling awesome right now!",
+    ),
+    (
+        re.compile(r"\b(surprised|shock|shocked|scared|startled|boo)\b", re.I),
+        "SURPRISED",
+        "Whoa! You really startled me!",
+    ),
+    (
+        re.compile(r"\b(dodge|duck|watch\s*out|hit\s*you)\b", re.I),
+        "DODGE",
+        "Whoa, nice try! Too slow!",
+    ),
+    (
+        re.compile(r"\b(go\s*to\s*sleep|sleep\s*mode|take\s*a\s*nap|good\s*night)\b", re.I),
+        "SLEEP",
+        "Okay, powering down for a quick nap.",
+    ),
+    (
+        re.compile(r"\b(wake\s*up|good\s*morning|get\s*up)\b", re.I),
+        "HAPPY",
+        "I am wide awake and ready to go!",
+    ),
+]
+
+# In-memory cache for instant mood audio so judges get <50ms responses
+AUDIO_CACHE: Dict[str, str] = {}
 
 
 class ChatRequest(BaseModel):
-    message: str = Field(..., min_length=1, max_length=4000)
-    session_id: str = Field(default="exhibition-default")
-    include_audio: bool = Field(default=True)
-    voice: Optional[str] = Field(default=None)
+    message: str
 
 
 class TTSRequest(BaseModel):
-    text: str = Field(..., min_length=1, max_length=1200)
-    voice: Optional[str] = Field(default=None)
+    text: str
 
 
-class CancelRequest(BaseModel):
-    session_id: str = Field(default="exhibition-default")
+async def synthesize_mp3_b64(text: str) -> str:
+    """Generate MP3 audio via edge-tts and return base64 string."""
+    clean = re.sub(r"[*_`#~]", "", text).strip()
+    if not clean:
+        return ""
+    if clean in AUDIO_CACHE:
+        return AUDIO_CACHE[clean]
+
+    communicate = edge_tts.Communicate(clean, voice=TTS_VOICE, rate=TTS_RATE)
+    buf = io.BytesIO()
+    async for chunk in communicate.stream():
+        if chunk["type"] == "audio":
+            buf.write(chunk["data"])
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+    # Cache short preset/common responses
+    if len(AUDIO_CACHE) < 40 and len(clean) < 90:
+        AUDIO_CACHE[clean] = b64
+    return b64
 
 
-class VoiceSwitchRequest(BaseModel):
-    voice: str = Field(..., min_length=1)
+def match_instant_mood(message: str) -> Optional[Tuple[str, str]]:
+    """Intercept direct emotion/action commands before hitting the LLM."""
+    text = message.strip()
+    # Only fast-path short direct commands (<= 10 words) so long questions still go to LLM
+    if len(text.split()) <= 10:
+        for pattern, mood, reply in INSTANT_MOODS:
+            if pattern.search(text):
+                return mood, reply
+    return None
 
 
-@app.get("/")
-async def serve_qr_app() -> FileResponse:
-    index_path = STATIC_DIR / "index.html"
-    if not index_path.exists():
-        raise HTTPException(status_code=404, detail="static/index.html not found.")
-    return FileResponse(str(index_path))
+def parse_mood_and_reply(raw_text: str) -> Tuple[str, str]:
+    valid_moods = {"SPEAKING", "HAPPY", "ANGRY", "SAD", "SURPRISED", "GOKU", "SLEEP", "DODGE"}
+    m = re.match(r"^\s*\[([A-Za-z]+)\]\s*(.*)$", raw_text.strip(), re.S)
+    if m:
+        mood = m.group(1).upper()
+        reply = m.group(2).strip()
+        if mood in valid_moods and reply:
+            return mood, reply
+    return "SPEAKING", raw_text.strip()
+
+
+async def ask_llm(user_message: str) -> Tuple[str, str]:
+    """Call Groq (ultra-fast) or Gemini REST API based on configured Render env vars."""
+    async with httpx.AsyncClient(timeout=18.0) as client:
+        # 1. Prefer Groq if configured (lowest latency ~250ms)
+        if GROQ_API_KEY:
+            resp = await client.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {GROQ_API_KEY}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "model": GROQ_MODEL,
+                    "temperature": 0.6,
+                    "max_tokens": 90,
+                    "messages": [
+                        {"role": "system", "content": SYSTEM_PROMPT},
+                        {"role": "user", "content": user_message},
+                    ],
+                },
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            text = data["choices"][0]["message"]["content"]
+            return parse_mood_and_reply(text)
+
+        # 2. Gemini API
+        if GEMINI_API_KEY:
+            url = (
+                f"https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
+            )
+            resp = await client.post(
+                url,
+                json={
+                    "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+                    "contents": [{"role": "user", "parts": [{"text": user_message}]}],
+                    "generationConfig": {"temperature": 0.6, "maxOutputTokens": 100},
+                },
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            text = data["candidates"][0]["content"]["parts"][0]["text"]
+            return parse_mood_and_reply(text)
+
+    return (
+        "SPEAKING",
+        "Please add your Gemini or Groq API key in the Render environment settings.",
+    )
+
+
+@app.on_event("startup")
+async def warm_instant_cache():
+    """Pre-synthesize instant emotion phrases in the background for near-zero latency."""
+    async def _warm():
+        for _, _, phrase in INSTANT_MOODS:
+            try:
+                await synthesize_mp3_b64(phrase)
+            except Exception:
+                pass
+
+    asyncio.create_task(_warm())
 
 
 @app.get("/health")
-async def health() -> dict:
-    return {
-        "status": "ok",
-        "version": "Carbon Cloud Mark 5",
-        "providers": {
-            "gemini": runtime.llm.client is not None,
-            "groq": runtime.llm.groq_client is not None,
-            "nvidia": runtime.llm.nvidia_client is not None,
-        },
-        "voice": runtime.voice_engine.voice,
-        "voice_key": runtime.voice_engine.get_active_preset_key(),
-        "stt_primary": runtime.settings.groq_stt_model,
-        "router_stats": runtime.agent.neural_router.stats(),
-    }
-
-
-@app.get("/api/status")
-async def api_status() -> dict:
-    return {
-        "version": "Carbon Cloud Mark 5",
-        "providers": {
-            "gemini": runtime.llm.client is not None,
-            "groq": runtime.llm.groq_client is not None,
-            "nvidia": runtime.llm.nvidia_client is not None,
-            "tavily": bool(runtime.settings.tavily_api_key.strip()),
-        },
-        "models": {
-            "planner": runtime.settings.planner_model,
-            "nvidia_planner": runtime.settings.nvidia_planner_model,
-            "fast_brain": runtime.settings.fast_brain_model,
-            "stt": runtime.settings.groq_stt_model if runtime.llm.groq_client else runtime.settings.gemini_stt_model,
-            "tts": runtime.voice_engine.voice,
-        },
-        "memory": {
-            "short_term_turns": len(runtime.agent.short_term_memory),
-            "semantic_facts": runtime.memory.semantic.collection.count(),
-            "episodic_lessons": runtime.memory.episodic.collection.count(),
-            "procedural_skills": len(runtime.memory.procedural.list_skills()),
-        },
-        "neural_router": runtime.agent.neural_router.stats(),
-        "voices": VOICE_PRESETS,
-    }
-
-
-@app.get("/api/skills")
-async def api_skills() -> dict:
-    return {"skills": runtime.memory.procedural.list_skills()}
-
-
-@app.get("/api/test")
-async def api_test_connections() -> dict:
-    return await asyncio.to_thread(runtime.llm.test_connections)
-
-
-@app.post("/api/stt")
-async def api_stt(
-    audio: UploadFile = File(...),
-    wake_check: bool = Form(default=False),
-) -> dict:
-    raw = await audio.read()
-    if not raw or len(raw) < 256:
-        return {"text": "", "provider": "none"}
-
-    mime = audio.content_type or "audio/webm"
-    fname = audio.filename or "command.webm"
-    text, provider = await asyncio.to_thread(
-        runtime.llm.transcribe_audio_bytes,
-        raw,
-        mime_type=mime,
-        filename=fname,
-        wake_check=wake_check,
-        apply_farfield_dsp=True,
-    )
-    return {"text": text, "provider": provider}
-
-
-@app.post("/api/tts")
-async def api_tts(req: TTSRequest) -> Response:
-    audio_bytes, mime, backend = await runtime.voice_engine.synthesize_mp3(
-        req.text, voice=req.voice
-    )
-    if not audio_bytes:
-        raise HTTPException(status_code=503, detail="TTS synthesis unavailable; use browser SpeechSynthesis fallback.")
-    return Response(
-        content=audio_bytes,
-        media_type=mime,
-        headers={"X-Carbon-TTS-Backend": backend},
-    )
+async def health():
+    return {"status": "ok", "model": GROQ_MODEL if GROQ_API_KEY else GEMINI_MODEL}
 
 
 @app.post("/api/chat")
-async def api_chat(req: ChatRequest) -> dict:
-    cancel_evt = runtime.create_cancel_event(req.session_id)
-    events: list[dict[str, str]] = []
+async def chat(req: ChatRequest):
+    msg = req.message.strip()
+    if not msg:
+        raise HTTPException(status_code=400, detail="Empty message")
 
-    def _collect(stage: str, msg: str) -> None:
-        events.append({"stage": stage, "message": msg[:220]})
-
-    def _run_sync():
-        with runtime._run_lock:
-            return runtime.agent.run(
-                req.message,
-                verbose=True,
-                on_event=_collect,
-                cancel_event=cancel_evt,
-            )
-
-    result = await asyncio.to_thread(_run_sync)
-
-    audio_b64 = ""
-    audio_mime = "audio/mpeg"
-    tts_backend = "none"
-    voice_changed = bool(runtime.cloud_tools.voice_changed_this_turn)
-    effective_voice = None if voice_changed else req.voice
-
-    if req.include_audio and result.final_response and result.status != "aborted":
-        audio_bytes, audio_mime, tts_backend = await runtime.voice_engine.synthesize_mp3(
-            result.final_response, voice=effective_voice
+    # 1. Instant emotion fast-path
+    instant = match_instant_mood(msg)
+    if instant:
+        mood, reply = instant
+        audio_b64 = await synthesize_mp3_b64(reply)
+        return JSONResponse(
+            {
+                "reply": reply,
+                "mood": mood,
+                "instant": True,
+                "audio_b64": audio_b64,
+                "audio_mime": "audio/mpeg",
+            }
         )
-        if audio_bytes:
-            audio_b64 = base64.b64encode(audio_bytes).decode("ascii")
 
-    return {
-        "task_id": result.task_id,
-        "status": result.status,
-        "reply": result.final_response,
-        "route": result.route_used,
-        "model": result.model_used,
-        "latency_ms": result.latency_ms,
-        "attempts": result.attempts_used,
-        "tokens": result.total_tokens,
-        "new_skill": result.new_skill_saved,
-        "robot_emotion": result.robot_emotion,
-        "oled_caption": result.oled_caption,
-        "audio_b64": audio_b64,
-        "audio_mime": audio_mime,
-        "tts_backend": tts_backend,
-        "voice": runtime.voice_engine.voice,
-        "voice_key": runtime.voice_engine.get_active_preset_key(),
-        "voice_changed": voice_changed,
-        "trace": events[-8:],
-    }
+    # 2. Standard AI query
+    try:
+        mood, reply = await ask_llm(msg)
+    except Exception as e:
+        print(f"LLM Error: {e}")
+        mood, reply = "SAD", "Sorry, my cloud brain had a quick hiccup. Try again!"
 
+    try:
+        audio_b64 = await synthesize_mp3_b64(reply)
+    except Exception as e:
+        print(f"TTS Error: {e}")
+        audio_b64 = ""
 
-@app.post("/api/cancel")
-async def api_cancel(req: CancelRequest) -> dict:
-    cancelled = runtime.cancel_session(req.session_id)
-    return {"cancelled": cancelled, "session_id": req.session_id}
+    return JSONResponse(
+        {
+            "reply": reply,
+            "mood": mood,
+            "instant": False,
+            "audio_b64": audio_b64,
+            "audio_mime": "audio/mpeg",
+        }
+    )
 
 
-@app.post("/api/voice")
-async def api_switch_voice(req: VoiceSwitchRequest) -> dict:
-    desc = runtime.voice_engine.set_voice_by_name(req.voice)
-    return {"voice": runtime.voice_engine.voice, "voice_key": runtime.voice_engine.get_active_preset_key(), "description": desc}
+@app.post("/api/tts")
+async def tts_endpoint(req: TTSRequest):
+    b64 = await synthesize_mp3_b64(req.text)
+    return JSONResponse({"audio_b64": b64, "audio_mime": "audio/mpeg"})
 
 
-@app.post("/api/memory/clear")
-async def api_clear_memory() -> dict:
-    runtime.agent.clear_short_term_memory()
-    return {"cleared": True}
+# Serve static frontend
+app.mount("/static", StaticFiles(directory="static"), name="static")
+
+
+@app.get("/")
+async def root():
+    return FileResponse("static/index.html")

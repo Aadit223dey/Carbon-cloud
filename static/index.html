@@ -1,1157 +1,577 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<meta name="theme-color" content="#05070B" />
-<title>Carbon — Mark 5 Cloud Robot</title>
-<style>
-  :root {
-    --bg: #05070B;
-    --surface: rgba(13, 17, 24, 0.78);
-    --surface-2: rgba(20, 26, 38, 0.86);
-    --border: rgba(255, 255, 255, 0.08);
-    --border-hi: rgba(56, 189, 248, 0.38);
-    --text: #F1F5F9;
-    --muted: #8B9BB4;
-    --cyan: #38BDF8;
-    --emerald: #34D399;
-    --amber: #F59E0B;
-    --violet: #A78BFA;
-    --rose: #FB7185;
-  }
-  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
-  html, body {
-    height: 100%; background: var(--bg); color: var(--text);
-    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
-    overflow: hidden;
-  }
-
-  /* Viewport Mark-5 Edge-Glow Overlay */
-  #edgeGlow {
-    position: fixed; inset: 0; pointer-events: none; z-index: 50;
-    transition: box-shadow 0.45s ease;
-    box-shadow: inset 0 0 0px rgba(56, 189, 248, 0);
-  }
-  #edgeGlow.state-LISTEN    { box-shadow: inset 0 0 44px rgba(52, 211, 153, 0.54); }
-  #edgeGlow.state-THINK     { box-shadow: inset 0 0 48px rgba(167, 139, 250, 0.54); }
-  #edgeGlow.state-SPEAK     { box-shadow: inset 0 0 46px rgba(56, 189, 248, 0.58); }
-  #edgeGlow.state-HAPPY     { box-shadow: inset 0 0 46px rgba(245, 158, 11, 0.52); }
-  #edgeGlow.state-SURPRISED { box-shadow: inset 0 0 48px rgba(251, 113, 133, 0.54); }
-  #edgeGlow.state-ANGRY     { box-shadow: inset 0 0 58px rgba(239, 68, 68, 0.72); }
-  #edgeGlow.state-SAD       { box-shadow: inset 0 0 46px rgba(59, 130, 246, 0.52); }
-  #edgeGlow.state-SLEEPY    { box-shadow: inset 0 0 40px rgba(99, 102, 241, 0.38); }
-
-  /* Subtle Linear obsidian grid backdrop */
-  .bg-grid {
-    position: fixed; inset: 0; pointer-events: none; z-index: 0;
-    background-image:
-      radial-gradient(circle at 50% 38%, rgba(56, 189, 248, 0.09), transparent 58%),
-      linear-gradient(rgba(255,255,255,0.022) 1px, transparent 1px),
-      linear-gradient(90deg, rgba(255,255,255,0.022) 1px, transparent 1px);
-    background-size: 100% 100%, 44px 44px, 44px 44px;
-  }
-
-  .app {
-    position: relative; z-index: 2;
-    height: 100%; display: flex; flex-direction: column;
-    max-width: 820px; margin: 0 auto; padding: 14px 16px 16px;
-  }
-
-  /* Header */
-  header {
-    display: flex; align-items: center; justify-content: space-between;
-    padding: 8px 12px; border-radius: 14px;
-    background: var(--surface); border: 1px solid var(--border);
-    backdrop-filter: blur(14px);
-  }
-  .brand { display: flex; align-items: center; gap: 10px; }
-  .brand-dot {
-    width: 9px; height: 9px; border-radius: 50%;
-    background: var(--muted); box-shadow: 0 0 10px rgba(139,155,180,0.5);
-    transition: all 0.3s ease;
-  }
-  .brand-dot.connected { background: var(--emerald); box-shadow: 0 0 12px var(--emerald); }
-  .brand-title { font-size: 14px; font-weight: 600; letter-spacing: 0.05em; }
-  .brand-badge {
-    font-size: 10px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase;
-    padding: 3px 7px; border-radius: 999px;
-    background: rgba(56, 189, 248, 0.12); color: var(--cyan);
-    border: 1px solid rgba(56, 189, 248, 0.28);
-  }
-
-  .hdr-actions { display: flex; align-items: center; gap: 8px; }
-  .pill-status {
-    font-size: 11px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    padding: 5px 10px; border-radius: 999px; background: rgba(255,255,255,0.04);
-    border: 1px solid var(--border);
-  }
-  .icon-btn {
-    width: 34px; height: 34px; border-radius: 10px;
-    background: rgba(255,255,255,0.04); border: 1px solid var(--border);
-    color: var(--text); cursor: pointer; display: grid; place-items: center;
-    transition: all 0.2s ease;
-  }
-  .icon-btn:hover { background: rgba(255,255,255,0.09); border-color: var(--border-hi); }
-
-  /* Center Orb Stage */
-  .stage {
-    flex: 1; min-height: 0; display: flex; flex-direction: column;
-    align-items: center; justify-content: center; gap: 10px; position: relative;
-  }
-  .orb-wrap {
-    position: relative; width: min(330px, 78vw); height: min(330px, 78vw);
-    display: grid; place-items: center; cursor: pointer; user-select: none;
-    transition: width 0.3s ease, height 0.3s ease, transform 0.2s ease;
-  }
-  .orb-wrap.compact { width: min(235px, 56vw); height: min(235px, 56vw); }
-  .orb-wrap:active { transform: scale(0.97); }
-  canvas#orbCanvas { width: 100%; height: 100%; display: block; }
-
-  .state-readout {
-    display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: center;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 11px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted);
-  }
-  .state-tag { color: var(--cyan); font-weight: 600; }
-  .route-tag {
-    padding: 2px 7px; border-radius: 6px;
-    background: rgba(255,255,255,0.05); border: 1px solid var(--border);
-    color: #CBD5E1; font-size: 10px;
-  }
-
-  /* Strict Locked Gate */
-  #lockGate {
-    display: flex; flex-direction: column; align-items: center; gap: 12px;
-    text-align: center; max-width: 360px; padding: 12px 16px;
-  }
-  #lockGate p { font-size: 13px; color: var(--muted); line-height: 1.5; }
-  .connect-btn {
-    padding: 12px 24px; border-radius: 12px; border: 1px solid rgba(56,189,248,0.48);
-    background: linear-gradient(135deg, rgba(14,165,233,0.24), rgba(99,102,241,0.24));
-    color: #F8FAFC; font-size: 14px; font-weight: 600; letter-spacing: 0.02em;
-    cursor: pointer; display: inline-flex; align-items: center; gap: 9px;
-    box-shadow: 0 0 30px rgba(56, 189, 248, 0.2);
-    transition: all 0.2s ease;
-  }
-  .connect-btn:hover { background: linear-gradient(135deg, rgba(14,165,233,0.36), rgba(99,102,241,0.34)); transform: translateY(-1px); }
-  .connect-btn:disabled { opacity: 0.6; cursor: wait; }
-
-  /* Unlocked Workspace */
-  #workspace {
-    display: none; flex-direction: column; gap: 10px; width: 100%;
-  }
-  #workspace.unlocked { display: flex; }
-
-  .transcript {
-    max-height: 190px; overflow-y: auto; padding: 10px 12px; border-radius: 14px;
-    background: var(--surface); border: 1px solid var(--border);
-    display: flex; flex-direction: column; gap: 8px;
-    scrollbar-width: thin; scrollbar-color: rgba(255,255,255,0.12) transparent;
-  }
-  .msg { font-size: 13px; line-height: 1.48; padding: 8px 11px; border-radius: 10px; max-width: 92%; word-wrap: break-word; }
-  .msg.user { align-self: flex-end; background: rgba(56, 189, 248, 0.14); border: 1px solid rgba(56, 189, 248, 0.26); color: #E0F2FE; }
-  .msg.bot  { align-self: flex-start; background: rgba(255, 255, 255, 0.045); border: 1px solid var(--border); color: #F1F5F9; }
-  .msg-meta { display: block; margin-top: 4px; font-size: 10px; color: var(--muted); font-family: ui-monospace, monospace; }
-
-  /* Composer Bar */
-  .composer {
-    display: flex; align-items: center; gap: 8px;
-    padding: 8px; border-radius: 14px;
-    background: var(--surface-2); border: 1px solid var(--border);
-    backdrop-filter: blur(14px);
-  }
-  .composer input {
-    flex: 1; background: transparent; border: none; outline: none;
-    color: var(--text); font-size: 14px; padding: 6px 8px;
-  }
-  .composer input::placeholder { color: #64748B; }
-  .action-btn {
-    height: 38px; padding: 0 13px; border-radius: 10px; border: 1px solid var(--border);
-    background: rgba(255,255,255,0.06); color: var(--text);
-    font-size: 12px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
-    transition: all 0.2s ease;
-  }
-  .action-btn:hover { border-color: var(--border-hi); background: rgba(56,189,248,0.14); }
-  .action-btn.mic.recording { background: rgba(52, 211, 153, 0.22); border-color: var(--emerald); color: var(--emerald); }
-  .action-btn.stop { background: rgba(251, 113, 133, 0.16); border-color: rgba(251, 113, 133, 0.45); color: var(--rose); display: none; }
-  .action-btn.stop.visible { display: inline-flex; }
-  .action-btn.send { background: rgba(56, 189, 248, 0.2); border-color: rgba(56, 189, 248, 0.42); color: #E0F2FE; }
-
-  /* Settings Modal */
-  .modal-backdrop {
-    position: fixed; inset: 0; z-index: 60; background: rgba(2, 4, 8, 0.72);
-    backdrop-filter: blur(8px); display: none; place-items: center; padding: 16px;
-  }
-  .modal-backdrop.open { display: grid; }
-  .modal {
-    width: 100%; max-width: 440px; border-radius: 16px;
-    background: #0B1018; border: 1px solid rgba(255,255,255,0.11);
-    padding: 18px; display: flex; flex-direction: column; gap: 14px;
-    max-height: 88vh; overflow-y: auto;
-  }
-  .modal-hdr { display: flex; justify-content: space-between; align-items: center; }
-  .modal-hdr h3 { font-size: 15px; font-weight: 600; }
-  .setting-row {
-    display: flex; justify-content: space-between; align-items: center; gap: 12px;
-    padding: 10px 12px; border-radius: 10px; background: rgba(255,255,255,0.03); border: 1px solid var(--border);
-  }
-  .setting-row label { font-size: 13px; color: #E2E8F0; }
-  .setting-row small { display: block; font-size: 11px; color: var(--muted); margin-top: 2px; }
-  select, .small-btn {
-    background: #111827; color: var(--text); border: 1px solid var(--border);
-    border-radius: 8px; padding: 6px 10px; font-size: 12px; cursor: pointer;
-  }
-  .ble-grid { display: flex; flex-wrap: wrap; gap: 6px; }
-  .cloud-diag {
-    font-family: ui-monospace, monospace; font-size: 11px; color: var(--muted);
-    background: rgba(0,0,0,0.35); border: 1px solid var(--border);
-    border-radius: 10px; padding: 10px; white-space: pre-wrap; line-height: 1.45;
-  }
-</style>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Carbon Mark 5 — Robot Controller</title>
+  <style>
+    :root {
+      --bg: #070b14;
+      --card: #101726;
+      --border: #1e2b45;
+      --accent: #38bdf8;
+      --accent2: #a855f7;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+    body {
+      background: radial-gradient(circle at top, #0f1b33 0%, var(--bg) 65%);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 14px;
+    }
+    .app { width: 100%; max-width: 480px; display: flex; flex-direction: column; gap: 12px; }
+    .header {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 14px 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .title h1 { font-size: 1.1rem; letter-spacing: 0.5px; color: #fff; }
+    .title p { font-size: 0.78rem; color: var(--muted); margin-top: 2px; }
+    .badge {
+      font-size: 0.75rem;
+      font-weight: 600;
+      padding: 6px 10px;
+      border-radius: 999px;
+      background: rgba(239, 68, 68, 0.15);
+      color: #fca5a5;
+      border: 1px solid rgba(239, 68, 68, 0.35);
+    }
+    .badge.connected {
+      background: rgba(34, 197, 94, 0.15);
+      color: #86efac;
+      border-color: rgba(34, 197, 94, 0.4);
+    }
+    .panel {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .row { display: flex; gap: 8px; align-items: center; }
+    button {
+      border: none;
+      border-radius: 12px;
+      padding: 11px 14px;
+      font-weight: 600;
+      font-size: 0.9rem;
+      cursor: pointer;
+      color: #fff;
+      background: #1e293b;
+      transition: transform 0.08s ease, opacity 0.15s ease;
+    }
+    button:active { transform: scale(0.97); }
+    button.primary { background: linear-gradient(135deg, #0284c7, #6366f1); width: 100%; }
+    button.mic-btn {
+      width: 100%;
+      padding: 16px;
+      font-size: 1rem;
+      background: linear-gradient(135deg, #2563eb, #7c3aed);
+      box-shadow: 0 6px 20px rgba(99, 102, 241, 0.25);
+    }
+    button.mic-btn.listening {
+      background: linear-gradient(135deg, #dc2626, #f97316);
+      animation: pulse 1.1s infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.55); }
+      50% { box-shadow: 0 0 0 12px rgba(239, 68, 68, 0); }
+    }
+    input[type="text"] {
+      flex: 1;
+      background: #090f1d;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 11px 12px;
+      color: #fff;
+      font-size: 0.92rem;
+      outline: none;
+    }
+    input[type="text"]:focus { border-color: var(--accent); }
+    .status-bar {
+      font-size: 0.8rem;
+      color: var(--accent);
+      background: rgba(56, 189, 248, 0.08);
+      border: 1px solid rgba(56, 189, 248, 0.2);
+      border-radius: 10px;
+      padding: 8px 10px;
+    }
+    .toggle-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+    .mood-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 7px;
+    }
+    .mood-grid button {
+      padding: 9px 6px;
+      font-size: 0.76rem;
+      background: #162033;
+      border: 1px solid var(--border);
+    }
+    .mood-grid button.goku {
+      background: linear-gradient(135deg, #ca8a04, #ea580c);
+      border-color: #facc15;
+    }
+    .chat-log {
+      max-height: 210px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 0.86rem;
+    }
+    .msg { padding: 9px 11px; border-radius: 12px; line-height: 1.35; }
+    .msg.user { background: #1e293b; align-self: flex-end; max-width: 85%; }
+    .msg.bot { background: #0f2942; border: 1px solid #1d4ed8; align-self: flex-start; max-width: 90%; }
+    .msg small { display: block; font-size: 0.7rem; color: var(--muted); margin-bottom: 3px; }
+  </style>
 </head>
 <body>
-<div id="edgeGlow"></div>
-<div class="bg-grid"></div>
-
-<div class="app">
-  <header>
-    <div class="brand">
-      <div id="connDot" class="brand-dot"></div>
-      <span class="brand-title">CARBON</span>
-      <span class="brand-badge">MARK 5 CLOUD</span>
-    </div>
-    <div class="hdr-actions">
-      <div id="bleBadge" class="pill-status">ROBOT: LOCKED</div>
-      <button class="icon-btn" id="openSettings" title="Settings & Diagnostics" aria-label="Settings">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <circle cx="12" cy="12" r="3"></circle>
-          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
-        </svg>
-      </button>
-    </div>
-  </header>
-
-  <main class="stage">
-    <div id="orbWrap" class="orb-wrap" title="Tap orb to speak when connected">
-      <canvas id="orbCanvas"></canvas>
-    </div>
-
-    <div class="state-readout">
-      <span id="stateTag" class="state-tag">STANDBY · LOCKED</span>
-      <span id="routeTag" class="route-tag">RENDER CLOUD</span>
-    </div>
-
-    <!-- STRICT CONNECTION GATE (Only visible until connected to ESP32) -->
-    <div id="lockGate">
-      <p>Pair with the <strong>Carbon ESP32 Robot</strong> over Bluetooth to unlock voice, Mark-5 AI intelligence, and live OLED + speaker reactions.</p>
-      <button id="connectBtn" class="connect-btn">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <polyline points="6.5 6.5 17.5 17.5 12 23 12 1 17.5 6.5 6.5 17.5"></polyline>
-        </svg>
-        Connect to Carbon Robot
-      </button>
-      <p id="bleHint" style="font-size:11px; color:#64748B;">Use Chrome on Android for Web Bluetooth.</p>
-    </div>
-  </main>
-
-  <!-- UNLOCKED DESKTOP-CLASS WORKSPACE -->
-  <section id="workspace">
-    <div id="transcript" class="transcript"></div>
-    <div class="composer">
-      <button id="micBtn" class="action-btn mic" title="Speak to Carbon (Cloud Whisper STT)">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <rect x="9" y="2" width="6" height="11" rx="3"></rect>
-          <path d="M5 10a7 7 0 0 0 14 0"></path>
-          <line x1="12" y1="17" x2="12" y2="22"></line>
-        </svg>
-        <span id="micLabel">Speak</span>
-      </button>
-      <input id="promptInput" type="text" placeholder="Ask Carbon anything..." autocomplete="off" />
-      <button id="stopBtn" class="action-btn stop" title="Stop thinking / speech">Stop</button>
-      <button id="sendBtn" class="action-btn send">Send</button>
-    </div>
-  </section>
-</div>
-
-<!-- SETTINGS & DIAGNOSTICS MODAL -->
-<div id="settingsModal" class="modal-backdrop">
-  <div class="modal">
-    <div class="modal-hdr">
-      <h3>Carbon Cloud Mark 5 Settings</h3>
-      <button class="icon-btn" id="closeSettings">&times;</button>
-    </div>
-
-    <div class="setting-row">
-      <div>
-        <label for="simToggle">Simulate Robot Connection</label>
-        <small>Unlock UI without ESP32 hardware for laptop testing</small>
+  <div class="app">
+    <div class="header">
+      <div class="title">
+        <h1>CARBON MARK 5</h1>
+        <p>ESP32 BLE Voice &amp; Mood Link</p>
       </div>
-      <input type="checkbox" id="simToggle" />
+      <span id="bleBadge" class="badge">Disconnected</span>
     </div>
 
-    <div class="setting-row">
-      <div>
-        <label for="voiceSelect">Neural Voice (Mark 5 Edge-TTS)</label>
-        <small>Synthesized in Cloud & streamed into 3D Orb FFT (say "change your voice" anytime)</small>
-      </div>
-      <select id="voiceSelect">
-        <option value="ryan">Ryan (Neutral UK - Default)</option>
-        <option value="thomas">Thomas (Neutral UK)</option>
-        <option value="sonia">Sonia (UK)</option>
-        <option value="prabhat">Prabhat (Indian EN)</option>
-        <option value="neerja">Neerja / Nidus (Indian EN)</option>
-        <option value="guy">Guy (US)</option>
-      </select>
-    </div>
-
-    <div class="setting-row">
-      <div>
-        <label for="sttMode">Speech Recognition Mode</label>
-        <small>Cloud Whisper v3 Large (Groq -> Turbo -> Gemini) or Browser</small>
-      </div>
-      <select id="sttMode">
-        <option value="cloud">Cloud Whisper v3 Large (Mark 5)</option>
-        <option value="browser">Browser Speech API</option>
-      </select>
-    </div>
-
-    <div class="setting-row" style="flex-direction:column; align-items:stretch;">
-      <label>ESP32 BLE State Test</label>
-      <div class="ble-grid">
-        <button class="small-btn" onclick="window.testBle('IDLE')">IDLE</button>
-        <button class="small-btn" onclick="window.testBle('LISTEN')">LISTEN</button>
-        <button class="small-btn" onclick="window.testBle('THINK')">THINK</button>
-        <button class="small-btn" onclick="window.testBle('SPEAK')">SPEAK</button>
-        <button class="small-btn" onclick="window.testBle('HAPPY')">HAPPY</button>
-        <button class="small-btn" onclick="window.testBle('ANGRY')">ANGRY</button>
-        <button class="small-btn" onclick="window.testBle('SAD')">SAD</button>
-        <button class="small-btn" onclick="window.testBle('SLEEPY')">SLEEPY</button>
-        <button class="small-btn" onclick="window.testBleText('Hello Judges!')">OLED Hi</button>
+    <div class="panel">
+      <button id="connectBtn" class="primary">Connect to Carbon (Bluetooth)</button>
+      <div id="statusBar" class="status-bar">Ready. Phone speaker is MUTED — audio routes to Carbon.</div>
+      <div class="toggle-row">
+        <span>Phone Speaker Fallback (Keep OFF for Robot Only)</span>
+        <input id="phoneFallback" type="checkbox" />
       </div>
     </div>
 
-    <div style="display:flex; gap:8px; flex-wrap:wrap;">
-      <button class="small-btn" id="diagBtn">Check Cloud Brain Status</button>
-      <button class="small-btn" id="clearMemBtn">Reset Visitor Session</button>
-      <button class="small-btn" id="disconnectBtn" style="color:#FB7185;">Disconnect Robot</button>
+    <div class="panel">
+      <button id="micBtn" class="mic-btn">Tap to Speak to Carbon</button>
+      <div class="row">
+        <input id="textInput" type="text" placeholder="Ask Carbon anything or say 'get angry'..." />
+        <button id="sendBtn" style="background:#0284c7;">Send</button>
+      </div>
     </div>
 
-    <div id="cloudDiag" class="cloud-diag">Tap "Check Cloud Brain Status" to inspect Mark 5 Render Cloud backend.</div>
+    <div class="panel">
+      <div style="font-size:0.78rem; color:var(--muted); font-weight:600;">INSTANT JUDGE DEMO TRIGGERS</div>
+      <div class="mood-grid">
+        <button onclick="instantTrigger('HAPPY', 'Yay! Feeling awesome!')">Happy</button>
+        <button onclick="instantTrigger('ANGRY', 'Hey! Do not make me angry!')">Angry</button>
+        <button onclick="instantTrigger('SAD', 'Aww, now I feel sad.')">Sad</button>
+        <button onclick="instantTrigger('SURPRISED', 'Whoa! You startled me!')">Shock</button>
+        <button onclick="instantTrigger('DODGE', 'Whoa, nice try! Too slow!')">Dodge</button>
+        <button class="goku" onclick="instantTrigger('GOKU', 'Power level over nine thousand!')">Goku</button>
+        <button onclick="instantTrigger('SLEEP', 'Powering down for a quick nap.')">Sleep</button>
+        <button onclick="sendBLECommand('IDLE')">Idle</button>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div style="font-size:0.78rem; color:var(--muted); font-weight:600;">CONVERSATION LOG</div>
+      <div id="chatLog" class="chat-log"></div>
+    </div>
   </div>
-</div>
 
-<script>
-(() => {
-  // 1. BLE UUIDs (Match these in the ESP32 Arduino sketch)
-  const BLE_SERVICE_UUID = '4fafc201-1fb5-459e-8fcc-c5c9c331914b';
-  const BLE_RX_CHAR_UUID = 'beb5483e-36e1-4688-b7f5-ea07361b26a8';
-  const BLE_TX_CHAR_UUID = 'beb5483e-36e1-4688-b7f5-ea07361b26a9';
+  <script>
+    // Exact Carbon Mark 5 BLE UUIDs
+    const SERVICE_UUID   = "4fafc201-1fb5-459e-8fcc-c5c9c331914b";
+    const CMD_CHAR_UUID  = "beb5483e-36e1-4688-b7f5-ea07361b26a8";
+    const AUDIO_CHAR_UUID = "beb5483e-36e1-4688-b7f5-ea07361b26a9";
 
-  const sessionId = 'vis-' + Math.random().toString(36).slice(2, 10);
+    let bleDevice = null;
+    let cmdChar = null;
+    let audioChar = null;
+    let isListening = false;
+    let turnCounter = 0;
+    let audioCtx = null;
 
-  let bleDevice = null;
-  let bleRxChar = null;
-  let isSimulated = false;
-  let isConnected = false;
-  let currentState = 'LOCKED';
-  let isBusy = false;
-  let isRecording = false;
+    const connectBtn = document.getElementById("connectBtn");
+    const bleBadge = document.getElementById("bleBadge");
+    const statusBar = document.getElementById("statusBar");
+    const micBtn = document.getElementById("micBtn");
+    const textInput = document.getElementById("textInput");
+    const sendBtn = document.getElementById("sendBtn");
+    const chatLog = document.getElementById("chatLog");
+    const phoneFallback = document.getElementById("phoneFallback");
 
-  // Audio + 64-band FFT state driving the 3D Jarvis Orb
-  let audioCtx = null;
-  let analyser = null;
-  let activeAudioEl = null;
-  let activeObjectUrl = null;
-  const fftBins = new Uint8Array(64);
-  let liveEnergy = 0.0;
+    // Client-side instant emotion detector so face changes in ~10ms before network even returns!
+    const LOCAL_FAST_MOODS = [
+      { re: /\b(super\s*saiyan|goku|power\s*up|kamehameha)\b/i, mood: "GOKU" },
+      { re: /\b(angry|mad|furious|rage)\b/i, mood: "ANGRY" },
+      { re: /\b(sad|cry|upset|unhappy)\b/i, mood: "SAD" },
+      { re: /\b(happy|smile|excited|joy)\b/i, mood: "HAPPY" },
+      { re: /\b(surprised|shock|scared|boo)\b/i, mood: "SURPRISED" },
+      { re: /\b(dodge|duck|watch\s*out)\b/i, mood: "DODGE" },
+      { re: /\b(go\s*to\s*sleep|sleep\s*mode|nap|good\s*night)\b/i, mood: "SLEEP" },
+      { re: /\b(wake\s*up|good\s*morning)\b/i, mood: "HAPPY" }
+    ];
 
-  // MediaRecorder + VAD state
-  let mediaRecorder = null;
-  let micStream = null;
-  let audioChunks = [];
-  let vadRaf = null;
-  let browserRecog = null;
-
-  // DOM refs
-  const edgeGlow = document.getElementById('edgeGlow');
-  const connDot = document.getElementById('connDot');
-  const bleBadge = document.getElementById('bleBadge');
-  const orbWrap = document.getElementById('orbWrap');
-  const stateTag = document.getElementById('stateTag');
-  const routeTag = document.getElementById('routeTag');
-  const lockGate = document.getElementById('lockGate');
-  const connectBtn = document.getElementById('connectBtn');
-  const bleHint = document.getElementById('bleHint');
-  const workspace = document.getElementById('workspace');
-  const transcript = document.getElementById('transcript');
-  const promptInput = document.getElementById('promptInput');
-  const micBtn = document.getElementById('micBtn');
-  const micLabel = document.getElementById('micLabel');
-  const sendBtn = document.getElementById('sendBtn');
-  const stopBtn = document.getElementById('stopBtn');
-  const settingsModal = document.getElementById('settingsModal');
-  const simToggle = document.getElementById('simToggle');
-  const voiceSelect = document.getElementById('voiceSelect');
-  const sttMode = document.getElementById('sttMode');
-  const cloudDiag = document.getElementById('cloudDiag');
-
-  // 2. State & BLE Helpers
-  const STATE_PALETTES = {
-    LOCKED:    { c1: [90, 115, 145],  c2: [45, 70, 105],   speed: 0.35, label: 'STANDBY · LOCKED' },
-    IDLE:      { c1: [56, 189, 248],  c2: [14, 116, 144],  speed: 0.72, label: 'ONLINE · READY' },
-    LISTEN:    { c1: [52, 211, 153],  c2: [16, 185, 129],  speed: 1.45, label: 'LISTENING...' },
-    THINK:     { c1: [167, 139, 250], c2: [99, 102, 241],  speed: 2.15, label: 'MARK 5 THINKING...' },
-    SPEAK:     { c1: [56, 189, 248],  c2: [59, 130, 246],  speed: 1.65, label: 'SPEAKING' },
-    HAPPY:     { c1: [251, 191, 36],  c2: [245, 158, 11],  speed: 1.40, label: 'HAPPY' },
-    SURPRISED: { c1: [251, 113, 133], c2: [244, 63, 94],   speed: 1.80, label: 'SURPRISED' },
-    ANGRY:     { c1: [239, 68, 68],   c2: [185, 28, 28],   speed: 2.45, label: 'ANGRY MODE' },
-    SAD:       { c1: [96, 165, 250],  c2: [37, 99, 235],   speed: 0.40, label: 'SAD MODE' },
-    SLEEPY:    { c1: [129, 140, 248], c2: [67, 56, 202],   speed: 0.25, label: 'SLEEPY · ZZZ' },
-  };
-
-  function setRobotState(state, pushBle = true) {
-    currentState = state;
-    const p = STATE_PALETTES[state] || STATE_PALETTES.IDLE;
-    stateTag.textContent = p.label;
-    edgeGlow.className = isConnected ? ('state-' + state) : '';
-    if (pushBle && isConnected && !isSimulated) {
-      sendBleRaw('STATE:' + state);
+    function setStatus(msg) {
+      statusBar.textContent = msg;
     }
-  }
 
-  async function sendBleRaw(str) {
-    if (!bleRxChar) return;
-    try {
-      const data = new TextEncoder().encode(str.slice(0, 64));
-      if (bleRxChar.writeValueWithoutResponse) {
-        await bleRxChar.writeValueWithoutResponse(data);
-      } else {
-        await bleRxChar.writeValue(data);
+    function addLog(who, text, tag = "") {
+      const div = document.createElement("div");
+      div.className = `msg ${who}`;
+      div.innerHTML = `<small>${who === "user" ? "You" : "Carbon"}${tag ? " • " + tag : ""}</small>${escapeHtml(text)}`;
+      chatLog.appendChild(div);
+      chatLog.scrollTop = chatLog.scrollHeight;
+    }
+
+    function escapeHtml(s) {
+      return s.replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;" }[c]));
+    }
+
+    function ensureAudioCtx() {
+      if (!audioCtx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        audioCtx = new AC();
       }
-    } catch (e) {
-      console.warn('BLE write skipped:', e);
+      if (audioCtx.state === "suspended") audioCtx.resume();
+      return audioCtx;
     }
-  }
 
-  function setConnectedUI(connected, label) {
-    isConnected = connected;
-    connDot.classList.toggle('connected', connected);
-    bleBadge.textContent = connected ? label : 'ROBOT: LOCKED';
-    lockGate.style.display = connected ? 'none' : 'flex';
-    workspace.classList.toggle('unlocked', connected);
-    orbWrap.classList.toggle('compact', connected);
-    setTimeout(resizeOrb, 50);
-    setRobotState(connected ? 'IDLE' : 'LOCKED', false);
-    if (connected && transcript.children.length === 0) {
-      appendMessage('bot', 'Carbon Mark 5 online. Tap the orb or type a question to begin.', 'CLOUD READY');
-    }
-  }
-
-  async function connectRobotBLE() {
-    ensureAudioCtx();
-    if (!navigator.bluetooth) {
-      bleHint.textContent = 'Web Bluetooth not supported here. Use Android Chrome or enable Simulation in Settings.';
-      return;
-    }
-    connectBtn.disabled = true;
-    try {
-      bleDevice = await navigator.bluetooth.requestDevice({
-        filters: [{ namePrefix: 'Carbon' }],
-        optionalServices: [BLE_SERVICE_UUID]
-      });
-      bleDevice.addEventListener('gattserverdisconnected', () => {
-        bleRxChar = null;
-        if (!isSimulated) setConnectedUI(false, 'ROBOT: LOCKED');
-      });
-      const server = await bleDevice.gatt.connect();
-      const service = await server.getPrimaryService(BLE_SERVICE_UUID);
-      bleRxChar = await service.getCharacteristic(BLE_RX_CHAR_UUID);
-
+    // -----------------------------------------------------------------------
+    // Web Bluetooth Connection
+    // -----------------------------------------------------------------------
+    connectBtn.addEventListener("click", async () => {
       try {
-        const txChar = await service.getCharacteristic(BLE_TX_CHAR_UUID);
-        // [Disabled by Carbon Mark 5 — one-way BLE only] await txChar.startNotifications();
-        // [Disabled by Carbon Mark 5 — one-way BLE only] txChar.addEventListener('characteristicvaluechanged', (ev) => {
-          const msg = new TextDecoder().decode(ev.target.value).trim();
-          if (msg.startsWith('TOUCH')) {
-            setRobotState('HAPPY', false);
-            // [Disabled by Carbon Mark 5 — one-way BLE only] appendMessage('bot', 'Hey! You tapped my D4 touch sensor — ask me anything!', 'ESP32 TOUCH:D4');
-            setTimeout(() => { if (!isBusy) setRobotState('IDLE', false); }, 2500);
-          }
+        ensureAudioCtx();
+        setStatus("Scanning for Carbon Mark 5...");
+        bleDevice = await navigator.bluetooth.requestDevice({
+          filters: [{ namePrefix: "Carbon" }],
+          optionalServices: [SERVICE_UUID]
         });
-      } catch (_) {}
 
-      isSimulated = false;
-      simToggle.checked = false;
-      setConnectedUI(true, 'BLE: ' + (bleDevice.name || 'CARBON'));
-      await sendBleRaw('STATE:HAPPY');
-      await sendBleRaw('TEXT:Carbon Online');
-      setTimeout(() => { if (!isBusy) setRobotState('IDLE', true); }, 1500);
-    } catch (err) {
-      bleHint.textContent = 'Connection cancelled or failed: ' + err.message;
-    } finally {
-      connectBtn.disabled = false;
-    }
-  }
-
-  function appendMessage(role, text, meta = '') {
-    const div = document.createElement('div');
-    div.className = 'msg ' + role;
-    div.textContent = text;
-    if (meta) {
-      const m = document.createElement('span');
-      m.className = 'msg-meta';
-      m.textContent = meta;
-      div.appendChild(m);
-    }
-    transcript.appendChild(div);
-    transcript.scrollTop = transcript.scrollHeight;
-  }
-
-  // 3. Real-Time Web Audio FFT Playback (Edge-TTS MP3 Blob -> 3D Orb)
-  function ensureAudioCtx() {
-    if (!audioCtx) {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      audioCtx = new AC();
-      analyser = audioCtx.createAnalyser();
-      analyser.fftSize = 128;
-      analyser.smoothingTimeConstant = 0.72;
-    }
-    if (audioCtx.state === 'suspended') audioCtx.resume();
-  }
-
-  let playbackToken = 0;
-
-  function stopAudioPlayback() {
-    playbackToken++;
-    if (activeAudioEl) {
-      try {
-        // CRITICAL: Detach handlers BEFORE pausing/clearing src so Chrome never
-        // fires onerror -> browser female speechSynthesis after Edge-TTS ends!
-        activeAudioEl.onended = null;
-        activeAudioEl.onerror = null;
-        activeAudioEl.onplaying = null;
-        activeAudioEl.pause();
-        activeAudioEl.removeAttribute('src');
-        activeAudioEl.load();
-      } catch (_) {}
-      activeAudioEl = null;
-    }
-    if (activeObjectUrl) {
-      URL.revokeObjectURL(activeObjectUrl);
-      activeObjectUrl = null;
-    }
-    if ('speechSynthesis' in window) window.speechSynthesis.cancel();
-    liveEnergy = 0;
-    fftBins.fill(0);
-  }
-
-  function base64ToBlobUrl(b64, mime) {
-    const bin = atob(b64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    return URL.createObjectURL(new Blob([bytes], { type: mime }));
-  }
-
-  function playBase64AudioWithFFT(b64, mime, emotion, fallbackText) {
-    stopAudioPlayback();
-    ensureAudioCtx();
-    const myToken = playbackToken;
-    let startedPlaying = false;
-    let handledFailure = false;
-
-    activeObjectUrl = base64ToBlobUrl(b64, mime);
-    const audio = new Audio(activeObjectUrl);
-    activeAudioEl = audio;
-    try {
-      const srcNode = audioCtx.createMediaElementSource(audio);
-      srcNode.connect(analyser);
-      analyser.connect(audioCtx.destination);
-    } catch (_) {}
-
-    setRobotState(emotion || 'SPEAK', true);
-    stopBtn.classList.add('visible');
-
-    audio.onplaying = () => {
-      if (myToken !== playbackToken) return;
-      startedPlaying = true;
-      // Guarantee browser speechSynthesis is silent whenever Cloud Neural TTS plays
-      if ('speechSynthesis' in window) window.speechSynthesis.cancel();
-    };
-
-    audio.onended = () => {
-      if (myToken !== playbackToken) return;
-      stopAudioPlayback();
-      stopBtn.classList.remove('visible');
-      setRobotState('IDLE', true);
-    };
-
-    const handlePlaybackFail = () => {
-      if (myToken !== playbackToken || startedPlaying || handledFailure) return;
-      handledFailure = true;
-      stopAudioPlayback();
-      stopBtn.classList.remove('visible');
-      if (fallbackText) speakBrowserFallback(fallbackText, emotion);
-      else setRobotState('IDLE', true);
-    };
-
-    audio.onerror = handlePlaybackFail;
-    audio.play().catch(handlePlaybackFail);
-  }
-
-  function speakBrowserFallback(text, emotion) {
-    if (!('speechSynthesis' in window)) {
-      setRobotState('IDLE', true);
-      return;
-    }
-    stopAudioPlayback();
-    const utter = new SpeechSynthesisUtterance(text.replace(/[*`#_]/g, ' ').slice(0, 420));
-    utter.lang = 'en-GB';
-    utter.rate = 1.04;
-    utter.onstart = () => { setRobotState(emotion || 'SPEAK', true); stopBtn.classList.add('visible'); };
-    utter.onend = () => { stopBtn.classList.remove('visible'); setRobotState('IDLE', true); };
-    window.speechSynthesis.speak(utter);
-  }
-
-  // 4. Mark-5 Cloud Chat & Cancel
-  async function sendPrompt(text) {
-    const clean = (text || '').trim();
-    if (!clean || !isConnected || isBusy) return;
-
-    ensureAudioCtx();
-    stopAudioPlayback();
-    isBusy = true;
-    stopBtn.classList.add('visible');
-    appendMessage('user', clean);
-    promptInput.value = '';
-    setRobotState('THINK', true);
-    sendBleRaw('TEXT:Thinking...');
-
-    try {
-      const resp = await fetch('/api/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message: clean,
-          session_id: sessionId,
-          include_audio: true,
-          voice: voiceSelect.value
-        })
-      });
-      const data = await resp.json();
-      if (!resp.ok) throw new Error(data.detail || 'Server error');
-
-      routeTag.textContent = (data.route || 'MARK 5') + (data.latency_ms ? (' · ' + data.latency_ms + 'ms') : '');
-      const meta = [data.route, data.model, data.tts_backend].filter(Boolean).join(' · ');
-      appendMessage('bot', data.reply || '(No response)', meta);
-
-      if (data.voice_changed && data.voice_key) {
-        voiceSelect.value = data.voice_key;
-      }
-      if (data.oled_caption) sendBleRaw('TEXT:' + data.oled_caption);
-      const emo = data.robot_emotion || 'SPEAK';
-
-      if (data.audio_b64) {
-        playBase64AudioWithFFT(data.audio_b64, data.audio_mime || 'audio/mpeg', emo, data.reply);
-      } else if (data.reply && data.status !== 'aborted') {
-        speakBrowserFallback(data.reply, emo);
-      } else {
-        setRobotState('IDLE', true);
-        stopBtn.classList.remove('visible');
-      }
-    } catch (err) {
-      appendMessage('bot', 'Cloud error: ' + err.message, 'ERROR');
-      setRobotState('IDLE', true);
-      stopBtn.classList.remove('visible');
-    } finally {
-      isBusy = false;
-    }
-  }
-
-  async function cancelThinkingOrSpeech() {
-    stopAudioPlayback();
-    stopBtn.classList.remove('visible');
-    setRobotState('IDLE', true);
-    if (isBusy) {
-      try {
-        await fetch('/api/cancel', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ session_id: sessionId })
+        bleDevice.addEventListener("gattserverdisconnected", () => {
+          cmdChar = null;
+          audioChar = null;
+          bleBadge.textContent = "Disconnected";
+          bleBadge.classList.remove("connected");
+          setStatus("Bluetooth disconnected. Tap Connect to reconnect.");
         });
-      } catch (_) {}
+
+        const server = await bleDevice.gatt.connect();
+        const service = await server.getPrimaryService(SERVICE_UUID);
+        cmdChar = await service.getCharacteristic(CMD_CHAR_UUID);
+        audioChar = await service.getCharacteristic(AUDIO_CHAR_UUID);
+
+        bleBadge.textContent = "Connected";
+        bleBadge.classList.add("connected");
+        setStatus("Connected to Carbon! Phone voice muted -> streaming to ESP32 speaker.");
+        await sendBLECommand("HAPPY");
+      } catch (err) {
+        setStatus("BLE Error: " + err.message);
+      }
+    });
+
+    async function sendBLECommand(cmd) {
+      if (!cmdChar) return false;
+      try {
+        const data = new TextEncoder().encode(cmd);
+        if (cmdChar.writeValueWithoutResponse) {
+          await cmdChar.writeValueWithoutResponse(data);
+        } else {
+          await cmdChar.writeValue(data);
+        }
+        return true;
+      } catch (err) {
+        console.warn("BLE cmd error:", err);
+        return false;
+      }
     }
-  }
 
-  // 5. Cloud Whisper STT (MediaRecorder + VAD) + Browser Fallback
-  async function startVoiceCapture() {
-    if (!isConnected || isBusy) return;
-    if (isRecording) {
-      stopVoiceCapture();
-      return;
+    // -----------------------------------------------------------------------
+    // Decode MP3 silently in browser -> 8kHz 8-bit Unsigned PCM -> BLE Stream
+    // -----------------------------------------------------------------------
+    async function mp3Base64ToPCM8k(b64) {
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+
+      const ctx = ensureAudioCtx();
+      const decoded = await ctx.decodeAudioData(bytes.buffer.slice(0));
+
+      const targetRate = 8000;
+      const frameCount = Math.max(1, Math.ceil(decoded.duration * targetRate));
+      const offline = new OfflineAudioContext(1, frameCount, targetRate);
+      const src = offline.createBufferSource();
+      src.buffer = decoded;
+      src.connect(offline.destination);
+      src.start(0);
+
+      const rendered = await offline.startRendering();
+      const floatData = rendered.getChannelData(0);
+      const pcm = new Uint8Array(floatData.length);
+
+      // Gentle boost + soft clip so PAM8403 3W speaker is loud and clear
+      for (let i = 0; i < floatData.length; i++) {
+        let s = Math.tanh(floatData[i] * 1.45);
+        pcm[i] = Math.max(0, Math.min(255, Math.round((s * 0.5 + 0.5) * 255)));
+      }
+      return { pcm, durationSec: decoded.duration };
     }
-    ensureAudioCtx();
-    stopAudioPlayback();
 
-    if (sttMode.value === 'browser' && ('webkitSpeechRecognition' in window || 'SpeechRecognition' in window)) {
-      startBrowserSpeech();
-      return;
-    }
+    async function streamPCMToCarbon(pcm, myTurnId) {
+      if (!audioChar) return false;
 
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      startBrowserSpeech();
-      return;
-    }
+      // Always tell ESP32 we are entering SPEAKING mode first
+      await sendBLECommand("SPEAKING");
 
-    try {
-      micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
-        ? 'audio/webm;codecs=opus'
-        : (MediaRecorder.isTypeSupported('audio/mp4') ? 'audio/mp4' : '');
-
-      audioChunks = [];
-      mediaRecorder = mimeType ? new MediaRecorder(micStream, { mimeType }) : new MediaRecorder(micStream);
-
-      const src = audioCtx.createMediaStreamSource(micStream);
-      src.connect(analyser);
-
-      isRecording = true;
-      micBtn.classList.add('recording');
-      micLabel.textContent = 'Listening...';
-      setRobotState('LISTEN', true);
-      sendBleRaw('TEXT:Listening...');
-
-      let heardSpeech = false;
-      let silenceStart = performance.now();
+      let chunkSize = 180;
+      const sleep = ms => new Promise(r => setTimeout(r, ms));
       const startTime = performance.now();
+      let bytesSent = 0;
 
-      const vadLoop = () => {
-        if (!isRecording) return;
-        analyser.getByteFrequencyData(fftBins);
-        let sum = 0;
-        for (let i = 0; i < 32; i++) sum += fftBins[i];
-        const avg = sum / 32 / 255;
-        liveEnergy = Math.min(1, avg * 2.4);
+      for (let offset = 0; offset < pcm.length; ) {
+        if (myTurnId !== turnCounter) {
+          // A newer command interrupted this speech
+          return false;
+        }
 
-        const now = performance.now();
-        if (avg > 0.085) {
-          heardSpeech = true;
-          silenceStart = now;
-        }
-        if ((heardSpeech && now - silenceStart > 1700) || (now - startTime > 10000)) {
-          stopVoiceCapture();
-          return;
-        }
-        vadRaf = requestAnimationFrame(vadLoop);
-      };
-      vadRaf = requestAnimationFrame(vadLoop);
+        const end = Math.min(offset + chunkSize, pcm.length);
+        const slice = pcm.subarray(offset, end);
 
-      mediaRecorder.ondataavailable = (e) => { if (e.data.size > 0) audioChunks.push(e.data); };
-      mediaRecorder.onstop = async () => {
-        const blob = new Blob(audioChunks, { type: mediaRecorder.mimeType || 'audio/webm' });
-        cleanupMic();
-        if (blob.size < 400) {
-          setRobotState('IDLE', true);
-          return;
-        }
-        setRobotState('THINK', true);
-        routeTag.textContent = 'WHISPER STT...';
         try {
-          const fd = new FormData();
-          fd.append('audio', blob, 'command.webm');
-          const res = await fetch('/api/stt', { method: 'POST', body: fd });
-          const data = await res.json();
-          if (data.text) {
-            routeTag.textContent = 'STT: ' + (data.provider || 'CLOUD');
-            sendPrompt(data.text);
+          if (audioChar.writeValueWithoutResponse) {
+            await audioChar.writeValueWithoutResponse(slice);
           } else {
-            appendMessage('bot', 'I did not catch clear speech. Try speaking closer to the phone.', 'STT');
-            setRobotState('IDLE', true);
+            await audioChar.writeValue(slice);
           }
+          offset = end;
+          bytesSent += slice.length;
         } catch (err) {
-          appendMessage('bot', 'STT error: ' + err.message, 'STT');
-          setRobotState('IDLE', true);
+          // If phone negotiated smaller BLE MTU, shrink chunk size automatically
+          if (chunkSize > 20) {
+            chunkSize = Math.max(20, Math.floor(chunkSize / 2));
+            await sleep(12);
+            continue;
+          } else {
+            await sleep(20);
+            continue;
+          }
         }
-      };
-      mediaRecorder.start(200);
-    } catch (err) {
-      cleanupMic();
-      startBrowserSpeech();
-    }
-  }
 
-  function cleanupMic() {
-    isRecording = false;
-    if (vadRaf) cancelAnimationFrame(vadRaf);
-    if (micStream) { micStream.getTracks().forEach(t => t.stop()); micStream = null; }
-    micBtn.classList.remove('recording');
-    micLabel.textContent = 'Speak';
-    liveEnergy = 0;
-  }
-
-  function stopVoiceCapture() {
-    if (browserRecog) { try { browserRecog.stop(); } catch (_) {} browserRecog = null; }
-    if (mediaRecorder && mediaRecorder.state !== 'inactive') {
-      mediaRecorder.stop();
-    } else {
-      cleanupMic();
-      setRobotState('IDLE', true);
-    }
-  }
-
-  function startBrowserSpeech() {
-    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SR) {
-      appendMessage('bot', 'Microphone unavailable in this browser. You can type below!', 'MIC');
-      return;
-    }
-    browserRecog = new SR();
-    browserRecog.lang = 'en-IN';
-    browserRecog.interimResults = false;
-    isRecording = true;
-    micBtn.classList.add('recording');
-    micLabel.textContent = 'Listening...';
-    setRobotState('LISTEN', true);
-    browserRecog.onresult = (ev) => {
-      const spoken = ev.results[0][0].transcript;
-      cleanupMic();
-      sendPrompt(spoken);
-    };
-    browserRecog.onerror = () => { cleanupMic(); setRobotState('IDLE', true); };
-    browserRecog.onend = () => { if (isRecording) { cleanupMic(); setRobotState('IDLE', true); } };
-    browserRecog.start();
-  }
-
-  // 6. 5-Layer 3D Holographic Jarvis Plasma Orb + Stark HUD Canvas
-  const canvas = document.getElementById('orbCanvas');
-  const ctx = canvas.getContext('2d');
-  let cw = 320, ch = 320, dpr = Math.min(window.devicePixelRatio || 1, 2);
-
-  function resizeOrb() {
-    const rect = orbWrap.getBoundingClientRect();
-    cw = Math.max(200, Math.round(rect.width));
-    ch = Math.max(200, Math.round(rect.height));
-    canvas.width = cw * dpr;
-    canvas.height = ch * dpr;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  }
-  window.addEventListener('resize', resizeOrb);
-  resizeOrb();
-
-  const particles = Array.from({ length: 340 }, (_, i) => {
-    const u = Math.random();
-    const v = Math.random();
-    const theta = 2 * Math.PI * u;
-    const phi = Math.acos(2 * v - 1);
-    const shell = i < 120 ? 0.56 : (i < 250 ? 0.78 : 0.96);
-    return {
-      theta, phi, shell,
-      speed: (0.25 + Math.random() * 0.65) * (Math.random() < 0.5 ? 1 : -1),
-      size: 0.9 + Math.random() * 1.9,
-      phase: Math.random() * Math.PI * 2,
-    };
-  });
-
-  const ribbons = Array.from({ length: 16 }, (_, i) => ({
-    tiltX: (i / 16) * Math.PI,
-    tiltY: (i * 0.618) * Math.PI,
-    radius: 0.44 + (i % 4) * 0.13,
-    speed: (0.45 + (i % 5) * 0.18) * (i % 2 === 0 ? 1 : -1),
-    arc: 1.4 + (i % 3) * 0.85,
-  }));
-
-  let curR1 = 90, curG1 = 115, curB1 = 145;
-  let curR2 = 45, curG2 = 70, curB2 = 105;
-  let simTime = 0;
-
-  function renderOrb() {
-    requestAnimationFrame(renderOrb);
-    const pal = STATE_PALETTES[currentState] || STATE_PALETTES.IDLE;
-
-    curR1 += (pal.c1[0] - curR1) * 0.06;
-    curG1 += (pal.c1[1] - curG1) * 0.06;
-    curB1 += (pal.c1[2] - curB1) * 0.06;
-    curR2 += (pal.c2[0] - curR2) * 0.06;
-    curG2 += (pal.c2[1] - curG2) * 0.06;
-    curB2 += (pal.c2[2] - curB2) * 0.06;
-
-    if ((activeAudioEl && !activeAudioEl.paused) || isRecording) {
-      if (analyser) {
-        analyser.getByteFrequencyData(fftBins);
-        let acc = 0;
-        for (let i = 0; i < 40; i++) acc += fftBins[i];
-        liveEnergy = liveEnergy * 0.65 + Math.min(1, (acc / 40 / 255) * 2.1) * 0.35;
+        // Pace slightly faster than 8000 B/s (~9500 B/s) with 1.8s lead so ring buffer stays full without overflowing
+        const expectedMs = Math.max(0, ((bytesSent - 10000) / 8000) * 1000);
+        const elapsedMs = performance.now() - startTime;
+        if (expectedMs > elapsedMs) {
+          await sleep(Math.min(25, expectedMs - elapsedMs));
+        } else {
+          await sleep(8);
+        }
       }
-    } else if (currentState === 'SPEAK') {
-      liveEnergy = 0.25 + 0.35 * Math.abs(Math.sin(simTime * 7.2));
-    } else {
-      liveEnergy *= 0.90;
-    }
 
-    simTime += 0.014 * (pal.speed + liveEnergy * 1.4);
-
-    ctx.clearRect(0, 0, cw, ch);
-    const cx = cw / 2, cy = ch / 2;
-    const R = Math.min(cw, ch) * 0.34 * (1 + liveEnergy * 0.09);
-
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-
-    // Layer 1: Volumetric Ambient Plasma Halo
-    const bgGrad = ctx.createRadialGradient(cx, cy, R * 0.08, cx, cy, R * 1.38);
-    bgGrad.addColorStop(0, `rgba(${curR1|0},${curG1|0},${curB1|0},${0.38 + liveEnergy * 0.25})`);
-    bgGrad.addColorStop(0.45, `rgba(${curR2|0},${curG2|0},${curB2|0},${0.16 + liveEnergy * 0.14})`);
-    bgGrad.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = bgGrad;
-    ctx.beginPath();
-    ctx.arc(cx, cy, R * 1.38, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Layer 2: 16 3D Swirling Plasma Ribbons
-    for (let i = 0; i < ribbons.length; i++) {
-      const rb = ribbons[i];
-      const a0 = simTime * rb.speed + i;
-      const rad = R * rb.radius * (1 + Math.sin(simTime * 2 + i) * 0.04);
-      ctx.beginPath();
-      for (let s = 0; s <= 24; s++) {
-        const t = a0 + (s / 24) * rb.arc;
-        let x = Math.cos(t) * rad;
-        let y = Math.sin(t) * rad;
-        let z = 0;
-        const y1 = y * Math.cos(rb.tiltX + simTime * 0.22) - z * Math.sin(rb.tiltX + simTime * 0.22);
-        const z1 = y * Math.sin(rb.tiltX + simTime * 0.22) + z * Math.cos(rb.tiltX + simTime * 0.22);
-        const x2 = x * Math.cos(rb.tiltY + simTime * 0.18) + z1 * Math.sin(rb.tiltY + simTime * 0.18);
-        const z2 = -x * Math.sin(rb.tiltY + simTime * 0.18) + z1 * Math.cos(rb.tiltY + simTime * 0.18);
-        const persp = 260 / (260 - z2);
-        const px = cx + x2 * persp;
-        const py = cy + y1 * persp;
-        if (s === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      if (myTurnId === turnCounter) {
+        await sendBLECommand("SPEAK_END");
       }
-      ctx.strokeStyle = `rgba(${curR1|0},${curG1|0},${curB1|0},${0.22 + (i % 3) * 0.12 + liveEnergy * 0.2})`;
-      ctx.lineWidth = 1.1 + (i % 2) * 0.6;
-      ctx.stroke();
+      return true;
     }
 
-    // Layer 3: 340 Depth-Shaded 3D Star Particles + Synapse Threads during THINK/LISTEN
-    const projected = [];
-    for (let i = 0; i < particles.length; i++) {
-      const p = particles[i];
-      const th = p.theta + simTime * p.speed * 0.55;
-      const ph = p.phi + Math.sin(simTime * 0.6 + p.phase) * 0.15;
-      const rr = R * p.shell * (1 + liveEnergy * 0.16 * Math.sin(p.phase + simTime * 4));
-      const x = rr * Math.sin(ph) * Math.cos(th);
-      const y = rr * Math.cos(ph);
-      const z = rr * Math.sin(ph) * Math.sin(th);
-      const persp = 280 / (280 - z);
-      const px = cx + x * persp;
-      const py = cy + y * persp;
-      const depthAlpha = Math.max(0.12, Math.min(0.95, (z + R) / (2 * R)));
-
-      if (i < 52) projected.push({ px, py, depthAlpha });
-      ctx.fillStyle = `rgba(${curR1|0},${curG1|0},${curB1|0},${depthAlpha * 0.84})`;
-      ctx.beginPath();
-      ctx.arc(px, py, p.size * persp * 0.72, 0, Math.PI * 2);
-      ctx.fill();
+    function playOnPhoneFallback(b64) {
+      const audio = new Audio("data:audio/mpeg;base64," + b64);
+      audio.play().catch(() => {});
     }
 
-    if (currentState === 'THINK' || currentState === 'LISTEN') {
-      ctx.lineWidth = 0.65;
-      for (let i = 0; i < projected.length; i++) {
-        for (let j = i + 1; j < projected.length; j++) {
-          const dx = projected[i].px - projected[j].px;
-          const dy = projected[i].py - projected[j].py;
-          const d2 = dx * dx + dy * dy;
-          if (d2 < 780) {
-            ctx.strokeStyle = `rgba(${curR1|0},${curG1|0},${curB1|0},${(1 - d2 / 780) * 0.36})`;
-            ctx.beginPath();
-            ctx.moveTo(projected[i].px, projected[i].py);
-            ctx.lineTo(projected[j].px, projected[j].py);
-            ctx.stroke();
+    // -----------------------------------------------------------------------
+    // Core Message Pipeline (Guaranteed SPEAKING sync + Zero Phone Audio)
+    // -----------------------------------------------------------------------
+    async function handleUserMessage(message) {
+      const clean = message.trim();
+      if (!clean) return;
+
+      ensureAudioCtx();
+      const myTurnId = ++turnCounter;
+      addLog("user", clean);
+
+      // 1. Check instant local emotion -> react on OLED in ~10ms!
+      let fastMood = null;
+      if (clean.split(/\s+/).length <= 10) {
+        for (const item of LOCAL_FAST_MOODS) {
+          if (item.re.test(clean)) {
+            fastMood = item.mood;
+            break;
           }
         }
       }
-    }
 
-    // Layer 4: White-Hot Singularity Core + 64-Bar Audio Equalizer Ring
-    const coreR = R * (0.24 + liveEnergy * 0.11);
-    const coreGrad = ctx.createRadialGradient(cx, cy, 1, cx, cy, coreR * 1.9);
-    coreGrad.addColorStop(0, 'rgba(255,255,255,0.96)');
-    coreGrad.addColorStop(0.32, `rgba(${curR1|0},${curG1|0},${curB1|0},0.86)`);
-    coreGrad.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = coreGrad;
-    ctx.beginPath();
-    ctx.arc(cx, cy, coreR * 1.9, 0, Math.PI * 2);
-    ctx.fill();
+      if (fastMood) {
+        setStatus(`Instant mood: ${fastMood}`);
+        await sendBLECommand(fastMood);
+      } else {
+        setStatus("Carbon is thinking...");
+        await sendBLECommand("THINKING");
+      }
 
-    const eqBase = R * 1.07;
-    for (let i = 0; i < 64; i++) {
-      const ang = (i / 64) * Math.PI * 2 + simTime * 0.2;
-      const binVal = (fftBins[i % 48] || 0) / 255;
-      const h = 3 + binVal * 26 + liveEnergy * 8 * Math.abs(Math.sin(i * 0.4 + simTime * 6));
-      ctx.strokeStyle = `rgba(${curR1|0},${curG1|0},${curB1|0},${0.32 + binVal * 0.65})`;
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.moveTo(cx + Math.cos(ang) * eqBase, cy + Math.sin(ang) * eqBase);
-      ctx.lineTo(cx + Math.cos(ang) * (eqBase + h), cy + Math.sin(ang) * (eqBase + h));
-      ctx.stroke();
-    }
+      // 2. Call Render backend
+      try {
+        const res = await fetch("/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ message: clean })
+        });
+        const data = await res.json();
+        if (myTurnId !== turnCounter) return;
 
-    // Layer 5: Counter-Rotating Stark HUD Reticle Rings + Precision Ticks + Crimson Notch
-    ctx.globalCompositeOperation = 'source-over';
-    ctx.strokeStyle = `rgba(${curR1|0},${curG1|0},${curB1|0},0.36)`;
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.arc(cx, cy, R * 1.23, simTime * 0.45, simTime * 0.45 + Math.PI * 1.35);
-    ctx.stroke();
+        const reply = data.reply || "";
+        const mood = data.mood || "SPEAKING";
+        const audioB64 = data.audio_b64 || "";
 
-    ctx.strokeStyle = 'rgba(251, 113, 133, 0.82)';
-    ctx.lineWidth = 2.2;
-    ctx.beginPath();
-    ctx.arc(cx, cy, R * 1.23, simTime * 0.45 + Math.PI * 1.48, simTime * 0.45 + Math.PI * 1.72);
-    ctx.stroke();
+        addLog("bot", reply, data.instant ? `${mood} • INSTANT` : mood);
 
-    ctx.strokeStyle = `rgba(${curR1|0},${curG1|0},${curB1|0},0.22)`;
-    ctx.setLineDash([4, 7]);
-    ctx.lineWidth = 1.1;
-    ctx.beginPath();
-    ctx.arc(cx, cy, R * 1.34, -simTime * 0.32, -simTime * 0.32 + Math.PI * 2);
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    ctx.restore();
-  }
-  renderOrb();
-
-  // 7. Wire UI Controls & Settings
-  connectBtn.addEventListener('click', connectRobotBLE);
-  orbWrap.addEventListener('click', () => {
-    if (!isConnected) { connectRobotBLE(); return; }
-    startVoiceCapture();
-  });
-  micBtn.addEventListener('click', startVoiceCapture);
-  sendBtn.addEventListener('click', () => sendPrompt(promptInput.value));
-  stopBtn.addEventListener('click', cancelThinkingOrSpeech);
-  promptInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') sendPrompt(promptInput.value); });
-
-  document.getElementById('openSettings').addEventListener('click', () => settingsModal.classList.add('open'));
-  document.getElementById('closeSettings').addEventListener('click', () => settingsModal.classList.remove('open'));
-  settingsModal.addEventListener('click', (e) => { if (e.target === settingsModal) settingsModal.classList.remove('open'); });
-
-  simToggle.addEventListener('change', () => {
-    isSimulated = simToggle.checked;
-    if (isSimulated) {
-      ensureAudioCtx();
-      setConnectedUI(true, 'SIM: CARBON');
-      settingsModal.classList.remove('open');
-    } else if (!bleDevice || !bleDevice.gatt.connected) {
-      setConnectedUI(false, 'ROBOT: LOCKED');
-    }
-  });
-
-  voiceSelect.addEventListener('change', async () => {
-    try {
-      await fetch('/api/voice', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ voice: voiceSelect.value })
-      });
-    } catch (_) {}
-  });
-
-  document.getElementById('diagBtn').addEventListener('click', async () => {
-    cloudDiag.textContent = 'Querying Carbon Cloud Mark 5 backend...';
-    try {
-      const [st, ts] = await Promise.all([
-        fetch('/api/status').then(r => r.json()),
-        fetch('/api/test').then(r => r.json()),
-      ]);
-      cloudDiag.textContent = JSON.stringify({ status: st, live_probe: ts }, null, 2);
-    } catch (e) {
-      cloudDiag.textContent = 'Diagnostics error: ' + e.message;
-    }
-  });
-
-  document.getElementById('clearMemBtn').addEventListener('click', async () => {
-    await fetch('/api/memory/clear', { method: 'POST' });
-    transcript.innerHTML = '';
-    appendMessage('bot', 'Session reset. Ready for the next exhibition visitor!', 'SESSION CLEARED');
-    settingsModal.classList.remove('open');
-  });
-
-  document.getElementById('disconnectBtn').addEventListener('click', () => {
-    isSimulated = false;
-    simToggle.checked = false;
-    if (bleDevice && bleDevice.gatt.connected) bleDevice.gatt.disconnect();
-    setConnectedUI(false, 'ROBOT: LOCKED');
-    settingsModal.classList.remove('open');
-  });
-
-  window.testBle = (state) => { setRobotState(state, true); };
-  window.testBleText = (txt) => { sendBleRaw('TEXT:' + txt); };
-
-  fetch('/health').then(r => r.json()).then(d => {
-    if (d && d.version) {
-      routeTag.textContent = 'RENDER CLOUD · ONLINE';
-      if (d.voice_key) voiceSelect.value = d.voice_key;
-    }
-  }).catch(() => {});
-})();
-</script>
-  <script src="/static/carbon_ble_patch.js"></script>
-
-<!-- CARBON_MARK5_ORB_PATCH -->
-<script>
-(function () {
-  const CONNECTED_PROMPT = "Now your device is connected to Carbon — please give a command or voice input right from your device.";
-
-  function findStatusElement() {
-    return (
-      document.getElementById("status-text") ||
-      document.getElementById("status") ||
-      document.getElementById("hud-status") ||
-      document.getElementById("carbon-status") ||
-      document.querySelector(".status-text, .status, #voice-status, [data-status]")
-    );
-  }
-
-  function isCarbonConnected() {
-    try {
-      if (typeof window.bleConnected !== "undefined" && window.bleConnected) return true;
-      if (typeof bleConnected !== "undefined" && bleConnected) return true;
-      if (typeof bleDevice !== "undefined" && bleDevice && bleDevice.gatt && bleDevice.gatt.connected) return true;
-      if (typeof rxChar !== "undefined" && rxChar) return true;
-    } catch (_) {}
-    return false;
-  }
-
-  function attachOrbPrompt() {
-    const orb =
-      document.getElementById("orb") ||
-      document.getElementById("orb-container") ||
-      document.getElementById("orbCanvas") ||
-      document.querySelector(".orb, #mic-btn, #voice-btn, canvas");
-    if (!orb || orb.dataset.carbonMark5Bound) return;
-    orb.dataset.carbonMark5Bound = "1";
-
-    orb.addEventListener(
-      "click",
-      function () {
-        if (isCarbonConnected()) {
-          const el = findStatusElement();
-          if (el) el.textContent = CONNECTED_PROMPT;
+        // If special emotion (ANGRY/SAD/GOKU/SLEEP/DODGE/HAPPY/SURPRISED), set mood first, then speak!
+        if (mood && mood !== "SPEAKING" && mood !== fastMood) {
+          await sendBLECommand(mood);
         }
-      },
-      true
-    );
-  }
 
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", attachOrbPrompt);
-  } else {
-    attachOrbPrompt();
-  }
-})();
-</script>
+        // Always enter SPEAKING mode when reply arrives (unless told to SLEEP)
+        if (mood !== "SLEEP") {
+          await sendBLECommand("SPEAKING");
+        }
 
+        if (audioB64) {
+          if (audioChar) {
+            setStatus("Streaming voice directly to Carbon's speaker...");
+            const { pcm } = await mp3Base64ToPCM8k(audioB64);
+            if (myTurnId !== turnCounter) return;
+            await streamPCMToCarbon(pcm, myTurnId);
+            // Restore requested emotion face briefly after speaking if it was an emotion command
+            if (myTurnId === turnCounter) {
+              if (mood && mood !== "SPEAKING") {
+                await sendBLECommand(mood);
+              }
+              setStatus("Ready. Voice played on Carbon speaker.");
+            }
+          } else if (phoneFallback.checked) {
+            setStatus("BLE not connected — playing on Phone Fallback.");
+            playOnPhoneFallback(audioB64);
+          } else {
+            setStatus("Reply ready (connect Bluetooth so Carbon speaks aloud — phone stays muted).");
+          }
+        } else {
+          // No audio returned -> hold SPEAKING briefly based on word count
+          const holdMs = Math.max(1500, reply.split(/\s+/).length * 360);
+          setTimeout(() => {
+            if (myTurnId === turnCounter) sendBLECommand("SPEAK_END");
+          }, holdMs);
+        }
+      } catch (err) {
+        setStatus("Server error: " + err.message);
+        await sendBLECommand("IDLE");
+      }
+    }
+
+    async function instantTrigger(mood, line) {
+      ensureAudioCtx();
+      const myTurnId = ++turnCounter;
+      await sendBLECommand(mood);
+      setStatus(`Triggered ${mood}`);
+
+      try {
+        const res = await fetch("/api/tts", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: line })
+        });
+        const data = await res.json();
+        if (myTurnId !== turnCounter) return;
+        if (data.audio_b64 && audioChar) {
+          const { pcm } = await mp3Base64ToPCM8k(data.audio_b64);
+          await streamPCMToCarbon(pcm, myTurnId);
+          if (myTurnId === turnCounter) await sendBLECommand(mood);
+        } else if (data.audio_b64 && phoneFallback.checked) {
+          playOnPhoneFallback(data.audio_b64);
+        }
+      } catch (_) {}
+    }
+
+    // -----------------------------------------------------------------------
+    // Voice Input (Web Speech API -> Guaranteed LISTENING Mode on ESP32)
+    // -----------------------------------------------------------------------
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    let recognition = null;
+
+    if (SpeechRecognition) {
+      recognition = new SpeechRecognition();
+      recognition.lang = "en-US";
+      recognition.interimResults = false;
+      recognition.maxAlternatives = 1;
+
+      recognition.onstart = () => {
+        isListening = true;
+        micBtn.classList.add("listening");
+        micBtn.textContent = "Listening... (Tap to Stop)";
+        setStatus("Carbon is LISTENING...");
+        sendBLECommand("LISTENING");
+      };
+
+      recognition.onresult = (event) => {
+        const transcript = event.results[0][0].transcript;
+        handleUserMessage(transcript);
+      };
+
+      recognition.onerror = (event) => {
+        setStatus("Mic error: " + event.error);
+        sendBLECommand("IDLE");
+      };
+
+      recognition.onend = () => {
+        isListening = false;
+        micBtn.classList.remove("listening");
+        micBtn.textContent = "Tap to Speak to Carbon";
+      };
+    }
+
+    micBtn.addEventListener("click", () => {
+      ensureAudioCtx();
+      if (!recognition) {
+        setStatus("Speech Recognition not supported in this browser. Use Chrome on Android.");
+        return;
+      }
+      if (isListening) {
+        recognition.stop();
+        sendBLECommand("IDLE");
+      } else {
+        // Immediately show LISTENING even before mic hardware finishes opening
+        sendBLECommand("LISTENING");
+        recognition.start();
+      }
+    });
+
+    sendBtn.addEventListener("click", () => {
+      const val = textInput.value;
+      textInput.value = "";
+      handleUserMessage(val);
+    });
+
+    textInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        const val = textInput.value;
+        textInput.value = "";
+        handleUserMessage(val);
+      }
+    });
+  </script>
 </body>
 </html>
