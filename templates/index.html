@@ -1,0 +1,676 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Carbon — Companion Control</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #09090b;
+      --surface: #111114;
+      --surface-elevated: #18181b;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.14);
+      --text: #fafafa;
+      --text-secondary: #a1a1aa;
+      --text-muted: #71717a;
+      --accent: #ffffff;
+      --accent-text: #09090b;
+      --green: #22c55e;
+      --red: #ef4444;
+      --radius-lg: 16px;
+      --radius-md: 12px;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    html, body {
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+    }
+
+    .app {
+      display: flex;
+      flex-direction: column;
+      height: 100dvh;
+      max-width: 780px;
+      margin: 0 auto;
+    }
+
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 16px 20px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(9, 9, 11, 0.82);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      position: sticky;
+      top: 0;
+      z-index: 10;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .brand-mark {
+      width: 24px;
+      height: 24px;
+      border-radius: 7px;
+      background: linear-gradient(180deg, #27272a 0%, #18181b 100%);
+      border: 1px solid var(--border-strong);
+      display: grid;
+      place-items: center;
+    }
+
+    .brand-eyes {
+      display: flex;
+      gap: 3px;
+    }
+
+    .brand-eyes span {
+      width: 4px;
+      height: 6px;
+      border-radius: 2px;
+      background: var(--text);
+    }
+
+    .brand-title {
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+    }
+
+    .brand-tag {
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--text-muted);
+      padding: 2px 7px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      height: 32px;
+      padding: 0 12px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text-secondary);
+      font-size: 12px;
+      font-weight: 500;
+    }
+
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--text-muted);
+      transition: background 0.2s ease, box-shadow 0.2s ease;
+    }
+
+    .dot.connected {
+      background: var(--green);
+      box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.16);
+    }
+
+    .dot.listening {
+      background: var(--red);
+      box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.2);
+    }
+
+    .btn-primary {
+      height: 32px;
+      padding: 0 13px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: var(--accent);
+      color: var(--accent-text);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: opacity 0.15s ease, transform 0.1s ease;
+    }
+
+    .btn-primary:hover { opacity: 0.9; }
+    .btn-primary:active { transform: scale(0.98); }
+
+    .btn-primary.connected {
+      background: var(--surface);
+      color: var(--text);
+      border-color: var(--border);
+    }
+
+    .quick-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 10px 20px;
+      border-bottom: 1px solid var(--border);
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    .quick-bar::-webkit-scrollbar { display: none; }
+
+    .quick-label {
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--text-muted);
+      margin-right: 4px;
+      white-space: nowrap;
+    }
+
+    .chip {
+      height: 28px;
+      padding: 0 11px;
+      border-radius: 7px;
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--text-secondary);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+    }
+
+    .chip:hover {
+      background: var(--surface-elevated);
+      color: var(--text);
+      border-color: var(--border-strong);
+    }
+
+    main {
+      flex: 1;
+      overflow-y: auto;
+      padding: 24px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .empty-state {
+      margin: auto;
+      text-align: center;
+      max-width: 380px;
+      padding: 24px 0;
+    }
+
+    .empty-state h1 {
+      font-size: 18px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      margin-bottom: 6px;
+    }
+
+    .empty-state p {
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+
+    .msg {
+      display: flex;
+      flex-direction: column;
+      max-width: 82%;
+      gap: 4px;
+      animation: fadeUp 0.16s ease-out;
+    }
+
+    @keyframes fadeUp {
+      from { opacity: 0; transform: translateY(4px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    .msg.user { align-self: flex-end; align-items: flex-end; }
+    .msg.bot  { align-self: flex-start; align-items: flex-start; }
+
+    .bubble {
+      padding: 10px 14px;
+      border-radius: var(--radius-md);
+      font-size: 14px;
+      line-height: 1.5;
+    }
+
+    .msg.user .bubble {
+      background: var(--surface-elevated);
+      border: 1px solid var(--border-strong);
+      color: var(--text);
+    }
+
+    .msg.bot .bubble {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+
+    .meta {
+      font-size: 11px;
+      color: var(--text-muted);
+      padding: 0 2px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .meta-badge {
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--text-secondary);
+      font-size: 10px;
+      font-weight: 500;
+      letter-spacing: 0.02em;
+    }
+
+    footer {
+      padding: 12px 20px 18px;
+      border-top: 1px solid var(--border);
+      background: var(--bg);
+    }
+
+    .dock {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 6px 6px 14px;
+      border-radius: var(--radius-lg);
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      transition: border-color 0.15s ease;
+    }
+
+    .dock:focus-within { border-color: rgba(255, 255, 255, 0.28); }
+
+    .dock input {
+      flex: 1;
+      background: transparent;
+      border: none;
+      outline: none;
+      color: var(--text);
+      font-family: inherit;
+      font-size: 14px;
+      height: 36px;
+    }
+
+    .dock input::placeholder { color: var(--text-muted); }
+
+    .icon-btn {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface-elevated);
+      color: var(--text-secondary);
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+    }
+
+    .icon-btn:hover { color: var(--text); border-color: var(--border-strong); }
+    .icon-btn.recording {
+      background: rgba(239, 68, 68, 0.15);
+      border-color: rgba(239, 68, 68, 0.5);
+      color: var(--red);
+    }
+
+    .send-btn {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      border: none;
+      background: var(--accent);
+      color: var(--accent-text);
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      transition: opacity 0.15s ease;
+    }
+
+    .send-btn:hover { opacity: 0.9; }
+
+    .foot-note {
+      margin-top: 8px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11px;
+      color: var(--text-muted);
+      padding: 0 4px;
+    }
+
+    @media (max-width: 560px) {
+      .brand-tag, .status-text { display: none; }
+      header { padding: 12px 14px; }
+      .quick-bar { padding: 8px 14px; }
+      main { padding: 16px 14px; }
+      footer { padding: 10px 14px 14px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <div class="brand">
+        <div class="brand-mark">
+          <div class="brand-eyes"><span></span><span></span></div>
+        </div>
+        <span class="brand-title">Carbon</span>
+        <span class="brand-tag">Mark 5</span>
+      </div>
+
+      <div class="header-actions">
+        <div class="status-pill" title="Robot connection status">
+          <span class="dot" id="statusDot"></span>
+          <span class="status-text" id="statusLabel">Disconnected</span>
+        </div>
+        <button class="btn-primary" id="connectBtn">Connect</button>
+      </div>
+    </header>
+
+    <div class="quick-bar">
+      <span class="quick-label">Instant</span>
+      <button class="chip" data-state="HAPPY">Happy</button>
+      <button class="chip" data-state="ANGRY">Angry</button>
+      <button class="chip" data-state="SAD">Sad</button>
+      <button class="chip" data-state="LOVE">Love</button>
+      <button class="chip" data-state="SURPRISED">Surprised</button>
+      <button class="chip" data-state="DODGE">Dodge</button>
+      <button class="chip" data-state="GOKU">Super Saiyan</button>
+      <button class="chip" data-state="SLEEPY">Sleep</button>
+      <button class="chip" data-state="IDLE">Idle</button>
+    </div>
+
+    <main id="chat">
+      <div class="empty-state" id="emptyState">
+        <h1>Carbon Mark 5</h1>
+        <p>Connect over Bluetooth, then speak or type. Voice output is routed exclusively to Carbon's speaker — this device stays silent.</p>
+      </div>
+    </main>
+
+    <footer>
+      <form class="dock" id="chatForm">
+        <input id="msgInput" type="text" placeholder="Ask Carbon anything or command a mood..." autocomplete="off" />
+        <button type="button" class="icon-btn" id="micBtn" title="Voice input (switches Carbon to Listening mode)">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+            <line x1="12" y1="19" x2="12" y2="22"/>
+          </svg>
+        </button>
+        <button type="submit" class="send-btn" title="Send">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="22" y1="2" x2="11" y2="13"/>
+            <polygon points="22 2 15 22 11 13 2 9 22 2"/>
+          </svg>
+        </button>
+      </form>
+      <div class="foot-note">
+        <span>Audio output: Carbon speaker only (phone muted)</span>
+        <span id="bleStateEcho">Mode: IDLE</span>
+      </div>
+    </footer>
+  </div>
+
+  <script>
+    // ===================== BLE CONFIG (MATCHES ESP32 SKETCH) =====================
+    const SERVICE_UUID = "4fafc201-1fb5-459e-8fcc-c5c9c331914b";
+    const RX_CHAR_UUID = "beb5483e-36e1-4688-b7f5-ea07361b26a8";
+
+    let bleDevice = null;
+    let rxChar = null;
+    let isConnected = false;
+
+    const bleQueue = [];
+    let bleWriting = false;
+
+    const statusDot = document.getElementById("statusDot");
+    const statusLabel = document.getElementById("statusLabel");
+    const connectBtn = document.getElementById("connectBtn");
+    const bleStateEcho = document.getElementById("bleStateEcho");
+    const chatEl = document.getElementById("chat");
+    const emptyState = document.getElementById("emptyState");
+    const chatForm = document.getElementById("chatForm");
+    const msgInput = document.getElementById("msgInput");
+    const micBtn = document.getElementById("micBtn");
+
+    function setBleUI(connected) {
+      isConnected = connected;
+      statusDot.classList.toggle("connected", connected);
+      statusLabel.textContent = connected ? "Connected" : "Disconnected";
+      connectBtn.textContent = connected ? "Disconnect" : "Connect";
+      connectBtn.classList.toggle("connected", connected);
+    }
+
+    function sendBle(command) {
+      if (command.startsWith("STATE:")) {
+        bleStateEcho.textContent = "Mode: " + command.slice(6);
+      }
+      if (!isConnected || !rxChar) return Promise.resolve();
+      return new Promise((resolve) => {
+        bleQueue.push({ command, resolve });
+        drainBleQueue();
+      });
+    }
+
+    async function drainBleQueue() {
+      if (bleWriting || bleQueue.length === 0) return;
+      bleWriting = true;
+      const encoder = new TextEncoder();
+      while (bleQueue.length > 0) {
+        const { command, resolve } = bleQueue.shift();
+        try {
+          if (rxChar && isConnected) {
+            await rxChar.writeValue(encoder.encode(command));
+            await new Promise((r) => setTimeout(r, 45));
+          }
+        } catch (err) {
+          console.warn("[BLE write warning]", command, err);
+        }
+        resolve();
+      }
+      bleWriting = false;
+    }
+
+    connectBtn.addEventListener("click", async () => {
+      if (isConnected && bleDevice) {
+        bleDevice.gatt.disconnect();
+        setBleUI(false);
+        return;
+      }
+      if (!navigator.bluetooth) {
+        appendMessage("bot", "Web Bluetooth requires Chrome on Android, Windows, or macOS.", "BLE");
+        return;
+      }
+      try {
+        bleDevice = await navigator.bluetooth.requestDevice({
+          filters: [{ name: "Carbon" }],
+          optionalServices: [SERVICE_UUID],
+        });
+        bleDevice.addEventListener("gattserverdisconnected", () => setBleUI(false));
+        const server = await bleDevice.gatt.connect();
+        const service = await server.getPrimaryService(SERVICE_UUID);
+        rxChar = await service.getCharacteristic(RX_CHAR_UUID);
+        setBleUI(true);
+      } catch (err) {
+        console.error(err);
+      }
+    });
+
+    // ===================== INSTANT EMOTION FAST-PATH (ZERO JUDGE WAIT) =====================
+    const INSTANT_PATTERNS = [
+      { re: /\b(super\s*saiyan|goku|power\s*up|kamehameha)\b/i, state: "GOKU" },
+      { re: /\b(angry|mad|furious|annoyed|rage)\b/i, state: "ANGRY" },
+      { re: /\b(sad|cry|upset|unhappy)\b/i, state: "SAD" },
+      { re: /\b(love|heart|cute)\b/i, state: "LOVE" },
+      { re: /\b(happy|smile|excited|cheerful)\b/i, state: "HAPPY" },
+      { re: /\b(surprised|shocked|boo|scare)\b/i, state: "SURPRISED" },
+      { re: /\b(sleep|sleepy|nap|good\s*night)\b/i, state: "SLEEPY" },
+      { re: /\b(dodge|duck)\b/i, state: "DODGE" },
+    ];
+
+    function matchInstantState(text) {
+      if (text.length > 85) return null;
+      for (const item of INSTANT_PATTERNS) {
+        if (item.re.test(text)) return item.state;
+      }
+      return null;
+    }
+
+    document.querySelectorAll(".chip").forEach((btn) => {
+      btn.addEventListener("click", () => sendBle("STATE:" + btn.dataset.state));
+    });
+
+    function appendMessage(role, text, badge = "") {
+      if (emptyState) emptyState.remove();
+      const wrap = document.createElement("div");
+      wrap.className = "msg " + role;
+
+      const bubble = document.createElement("div");
+      bubble.className = "bubble";
+      bubble.textContent = text;
+      wrap.appendChild(bubble);
+
+      if (badge) {
+        const meta = document.createElement("div");
+        meta.className = "meta";
+        meta.innerHTML = `<span class="meta-badge">${badge}</span>`;
+        wrap.appendChild(meta);
+      }
+
+      chatEl.appendChild(wrap);
+      chatEl.scrollTop = chatEl.scrollHeight;
+    }
+
+    async function handlePrompt(rawText) {
+      const text = rawText.trim();
+      if (!text) return;
+
+      appendMessage("user", text);
+
+      const instantState = matchInstantState(text);
+      if (instantState) {
+        await sendBle("STATE:" + instantState);
+      } else {
+        await sendBle("STATE:THINK");
+      }
+
+      try {
+        const resp = await fetch("/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ message: text }),
+        });
+        const data = await resp.json();
+        const reply = data.reply || "Done.";
+        const mood = (data.mood || instantState || "IDLE").toUpperCase();
+        const audioId = data.audio_id || null;
+
+        appendMessage("bot", reply, data.instant ? `${mood} · INSTANT` : `${mood} · ROBOT SPEAKER`);
+
+        // Phone voice output is intentionally disabled — Carbon speaks over WiFi + PAM8403
+        if (audioId) {
+          await sendBle("STATE:SPEAK");
+          await sendBle(`AUDIO:${audioId}|${mood}`);
+        } else {
+          await sendBle("STATE:SPEAK");
+          const estMs = Math.min(7000, Math.max(1800, reply.length * 65));
+          setTimeout(() => sendBle("STATE:" + mood), estMs);
+        }
+      } catch (err) {
+        console.error(err);
+        appendMessage("bot", "Could not reach Carbon Cloud server.", "ERROR");
+        await sendBle("STATE:IDLE");
+      }
+    }
+
+    chatForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const text = msgInput.value;
+      msgInput.value = "";
+      handlePrompt(text);
+    });
+
+    // ===================== VOICE INPUT (GUARANTEED LISTEN MODE) =====================
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    let recognition = null;
+    let isListening = false;
+    let gotTranscript = false;
+
+    if (SpeechRecognition) {
+      recognition = new SpeechRecognition();
+      recognition.lang = "en-US";
+      recognition.interimResults = false;
+      recognition.maxAlternatives = 1;
+
+      recognition.onstart = () => {
+        isListening = true;
+        gotTranscript = false;
+        micBtn.classList.add("recording");
+        statusDot.classList.add("listening");
+        sendBle("STATE:LISTEN");
+      };
+
+      recognition.onresult = (event) => {
+        const transcript = event.results[0][0].transcript;
+        gotTranscript = true;
+        handlePrompt(transcript);
+      };
+
+      recognition.onerror = () => {
+        isListening = false;
+        micBtn.classList.remove("recording");
+        statusDot.classList.remove("listening");
+        if (!gotTranscript) sendBle("STATE:IDLE");
+      };
+
+      recognition.onend = () => {
+        isListening = false;
+        micBtn.classList.remove("recording");
+        statusDot.classList.remove("listening");
+        if (!gotTranscript) sendBle("STATE:IDLE");
+      };
+    }
+
+    micBtn.addEventListener("click", () => {
+      if (!recognition) {
+        appendMessage("bot", "Voice input requires Chrome on Android or Desktop.", "MIC");
+        return;
+      }
+      if (isListening) {
+        recognition.stop();
+      } else {
+        sendBle("STATE:LISTEN");
+        recognition.start();
+      }
+    });
+  </script>
+</body>
+</html>

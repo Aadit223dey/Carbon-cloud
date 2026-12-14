@@ -1,12 +1,12 @@
-# Carbon Mark 5 — Render Cloud Brain Update
+# Carbon Cloud — Render Deployment (Option A: Robot Speaker Voice)
 
-## What's Upgraded
-1. **Robot-Only Voice Output:** Phone speaker stays muted by default. The browser decodes `edge-tts` MP3 audio in memory to 8 kHz 8-bit PCM and streams it over Web Bluetooth (`beb5483e-36e1-4688-b7f5-ea07361b26a9`) straight to the ESP32 DAC (GPIO 25 -> PAM8403 speaker).
-2. **Instant Emotion Fast-Path:** Requests like "get angry", "be sad", "happy", or "go Super Saiyan" bypass the LLM and play pre-cached audio in <50ms.
-3. **Guaranteed State Sync:** Always triggers `LISTENING` on mic open, `THINKING` while fetching, and `SPEAKING` -> `SPEAK_END` whenever a reply arrives.
+## What's Included
+- `app.py`: Flask backend with instant emotion fast-path (< 50ms), Gemini/Groq LLM brain, and `/api/audio/<id>` serving 8-bit unsigned 8kHz mono PCM directly to ESP32 GPIO 25 DAC + PAM8403 (Edge-TTS with automatic gTTS fallback).
+- `templates/index.html`: Minimalist dark UI (Linear / Stripe / Apple aesthetic) with phone voice permanently muted, serialized BLE write queue, instant emotion fast-path, and guaranteed `STATE:LISTEN` & `STATE:SPEAK` sync.
+- `requirements.txt`, `runtime.txt`, `Procfile`: Ready-to-deploy Render config.
 
-## Deploy on Render
-1. Extract this ZIP and push all files to your Render-connected GitHub repo (replacing your old `app.py`, `static/index.html`, and `requirements.txt`).
-2. In Render Dashboard -> **Environment**, make sure either `GROQ_API_KEY` (fastest) or `GEMINI_API_KEY` is set.
-3. Start Command: `uvicorn app:app --host 0.0.0.0 --port $PORT`
-4. Open the Render HTTPS URL in **Chrome on Android**, tap **Connect to Carbon (Bluetooth)**, and select `Carbon_Mark5`.
+## Deploy Steps
+1. Extract and push all files in `carbon-cloud-render.zip` to your `carbon-cloud` GitHub repository.
+2. In Render Dashboard -> Environment Variables, confirm `GEMINI_API_KEY` (or `GROQ_API_KEY`) is set.
+3. Keep `gunicorn` at `--workers 1` (already configured in `Procfile`) so the `/api/audio/<id>` cache is shared across requests.
+4. Open `Carbon_ESP32_Mark5_OptionA/Carbon_ESP32_Mark5_OptionA.ino` from `Carbon_ESP32_Mark5_OptionA.zip`, fill in your `WIFI_SSID`, `WIFI_PASSWORD`, and `RENDER_BASE_URL` at lines 18–20, and upload to your ESP32.
