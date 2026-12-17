@@ -3,674 +3,628 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Carbon — Companion Control</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+  <title>Carbon Mark 5 — Controller</title>
   <style>
     :root {
-      --bg: #09090b;
-      --surface: #111114;
-      --surface-elevated: #18181b;
-      --border: rgba(255, 255, 255, 0.08);
-      --border-strong: rgba(255, 255, 255, 0.14);
-      --text: #fafafa;
-      --text-secondary: #a1a1aa;
-      --text-muted: #71717a;
-      --accent: #ffffff;
-      --accent-text: #09090b;
-      --green: #22c55e;
-      --red: #ef4444;
-      --radius-lg: 16px;
-      --radius-md: 12px;
+      --bg: #070b14;
+      --card: #101726;
+      --border: #1e2d4a;
+      --cyan: #00e5ff;
+      --green: #00e676;
+      --amber: #ffca28;
+      --red: #ff5252;
+      --text: #e8f0fe;
+      --muted: #8a9bb8;
     }
-
-    * {
-      box-sizing: border-box;
-      margin: 0;
-      padding: 0;
-      -webkit-font-smoothing: antialiased;
-    }
-
-    html, body {
-      height: 100%;
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+    body {
       background: var(--bg);
       color: var(--text);
-      font-family: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
-      font-size: 14px;
-      line-height: 1.5;
-    }
-
-    .app {
+      min-height: 100dvh;
       display: flex;
       flex-direction: column;
-      height: 100dvh;
-      max-width: 780px;
+      padding: 12px;
+      gap: 10px;
+      max-width: 560px;
       margin: 0 auto;
     }
-
-    header {
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 12px;
+    }
+    .topbar {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 16px 20px;
-      border-bottom: 1px solid var(--border);
-      background: rgba(9, 9, 11, 0.82);
-      backdrop-filter: blur(12px);
-      -webkit-backdrop-filter: blur(12px);
-      position: sticky;
-      top: 0;
-      z-index: 10;
-    }
-
-    .brand {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-    }
-
-    .brand-mark {
-      width: 24px;
-      height: 24px;
-      border-radius: 7px;
-      background: linear-gradient(180deg, #27272a 0%, #18181b 100%);
-      border: 1px solid var(--border-strong);
-      display: grid;
-      place-items: center;
-    }
-
-    .brand-eyes {
-      display: flex;
-      gap: 3px;
-    }
-
-    .brand-eyes span {
-      width: 4px;
-      height: 6px;
-      border-radius: 2px;
-      background: var(--text);
-    }
-
-    .brand-title {
-      font-size: 15px;
-      font-weight: 600;
-      letter-spacing: -0.02em;
-    }
-
-    .brand-tag {
-      font-size: 11px;
-      font-weight: 500;
-      color: var(--text-muted);
-      padding: 2px 7px;
-      border-radius: 999px;
-      border: 1px solid var(--border);
-    }
-
-    .header-actions {
-      display: flex;
-      align-items: center;
       gap: 8px;
     }
-
-    .status-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      height: 32px;
-      padding: 0 12px;
+    .brand h1 { font-size: 1.15rem; letter-spacing: 0.6px; color: var(--cyan); }
+    .badges { display: flex; gap: 6px; margin-top: 4px; flex-wrap: wrap; }
+    .pill {
+      font-size: 0.72rem;
+      padding: 3px 8px;
       border-radius: 999px;
-      background: var(--surface);
       border: 1px solid var(--border);
-      color: var(--text-secondary);
-      font-size: 12px;
-      font-weight: 500;
+      color: var(--muted);
+      background: #0b1120;
     }
+    .pill.ok { color: var(--green); border-color: rgba(0,230,118,0.45); }
+    .pill.warn { color: var(--amber); border-color: rgba(255,202,40,0.45); }
+    .pill.err { color: var(--red); border-color: rgba(255,82,82,0.45); }
 
-    .dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: var(--text-muted);
-      transition: background 0.2s ease, box-shadow 0.2s ease;
-    }
-
-    .dot.connected {
-      background: var(--green);
-      box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.16);
-    }
-
-    .dot.listening {
-      background: var(--red);
-      box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.2);
-    }
-
-    .btn-primary {
-      height: 32px;
-      padding: 0 13px;
-      border-radius: 8px;
-      border: 1px solid var(--border-strong);
-      background: var(--accent);
-      color: var(--accent-text);
-      font-family: inherit;
-      font-size: 12px;
-      font-weight: 500;
+    button {
       cursor: pointer;
-      transition: opacity 0.15s ease, transform 0.1s ease;
+      border: none;
+      border-radius: 10px;
+      font-weight: 600;
+      transition: transform 0.08s ease, opacity 0.15s ease;
     }
-
-    .btn-primary:hover { opacity: 0.9; }
-    .btn-primary:active { transform: scale(0.98); }
-
-    .btn-primary.connected {
-      background: var(--surface);
-      color: var(--text);
-      border-color: var(--border);
+    button:active { transform: scale(0.96); }
+    .btn-ble {
+      background: var(--cyan);
+      color: #04101c;
+      padding: 10px 14px;
+      font-size: 0.88rem;
+      white-space: nowrap;
     }
+    .btn-ble.connected { background: var(--green); }
 
-    .quick-bar {
-      display: flex;
-      align-items: center;
+    .toggle-wrap {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
       gap: 6px;
-      padding: 10px 20px;
-      border-bottom: 1px solid var(--border);
+      background: #080d18;
+      padding: 4px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+    }
+    .toggle-btn {
+      padding: 9px 8px;
+      font-size: 0.84rem;
+      background: transparent;
+      color: var(--muted);
+      border-radius: 9px;
+    }
+    .toggle-btn.active {
+      background: #172744;
+      color: var(--cyan);
+      box-shadow: 0 0 0 1px rgba(0,229,255,0.45);
+    }
+    .toggle-hint {
+      font-size: 0.74rem;
+      color: var(--muted);
+      margin-top: 6px;
+      text-align: center;
+    }
+
+    .section-title {
+      font-size: 0.74rem;
+      text-transform: uppercase;
+      letter-spacing: 0.8px;
+      color: var(--muted);
+      margin-bottom: 8px;
+    }
+    .chips {
+      display: flex;
+      gap: 6px;
       overflow-x: auto;
+      padding-bottom: 4px;
       scrollbar-width: none;
     }
-    .quick-bar::-webkit-scrollbar { display: none; }
-
-    .quick-label {
-      font-size: 11px;
-      font-weight: 500;
-      color: var(--text-muted);
-      margin-right: 4px;
-      white-space: nowrap;
-    }
-
+    .chips::-webkit-scrollbar { display: none; }
     .chip {
-      height: 28px;
-      padding: 0 11px;
-      border-radius: 7px;
-      background: transparent;
+      background: #152138;
+      color: var(--text);
       border: 1px solid var(--border);
-      color: var(--text-secondary);
-      font-family: inherit;
-      font-size: 12px;
-      font-weight: 500;
-      cursor: pointer;
+      padding: 7px 11px;
+      border-radius: 999px;
+      font-size: 0.78rem;
       white-space: nowrap;
-      transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+      font-weight: 500;
     }
 
-    .chip:hover {
-      background: var(--surface-elevated);
-      color: var(--text);
-      border-color: var(--border-strong);
-    }
-
-    main {
-      flex: 1;
+    #chatLog {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-height: 240px;
+      min-height: 120px;
       overflow-y: auto;
-      padding: 24px 20px;
-      display: flex;
-      flex-direction: column;
-      gap: 16px;
+      padding-right: 4px;
     }
-
-    .empty-state {
-      margin: auto;
-      text-align: center;
-      max-width: 380px;
-      padding: 24px 0;
-    }
-
-    .empty-state h1 {
-      font-size: 18px;
-      font-weight: 600;
-      letter-spacing: -0.02em;
-      margin-bottom: 6px;
-    }
-
-    .empty-state p {
-      font-size: 13px;
-      color: var(--text-secondary);
-    }
-
     .msg {
-      display: flex;
-      flex-direction: column;
-      max-width: 82%;
-      gap: 4px;
-      animation: fadeUp 0.16s ease-out;
+      padding: 9px 12px;
+      border-radius: 12px;
+      font-size: 0.88rem;
+      line-height: 1.35;
+      max-width: 88%;
     }
-
-    @keyframes fadeUp {
-      from { opacity: 0; transform: translateY(4px); }
-      to { opacity: 1; transform: translateY(0); }
+    .msg.user {
+      align-self: flex-end;
+      background: #163252;
+      color: #fff;
     }
-
-    .msg.user { align-self: flex-end; align-items: flex-end; }
-    .msg.bot  { align-self: flex-start; align-items: flex-start; }
-
-    .bubble {
-      padding: 10px 14px;
-      border-radius: var(--radius-md);
-      font-size: 14px;
-      line-height: 1.5;
-    }
-
-    .msg.user .bubble {
-      background: var(--surface-elevated);
-      border: 1px solid var(--border-strong);
-      color: var(--text);
-    }
-
-    .msg.bot .bubble {
-      background: var(--surface);
+    .msg.bot {
+      align-self: flex-start;
+      background: #141c2f;
       border: 1px solid var(--border);
+    }
+    .msg.sys {
+      align-self: center;
+      font-size: 0.75rem;
+      color: var(--amber);
+      background: rgba(255,202,40,0.08);
+      border: 1px solid rgba(255,202,40,0.25);
+      padding: 5px 10px;
+    }
+    .msg-meta {
+      font-size: 0.68rem;
+      color: var(--cyan);
+      margin-bottom: 3px;
+      display: block;
+    }
+    .input-row {
+      display: flex;
+      gap: 6px;
+      margin-top: 10px;
+    }
+    input[type="text"] {
+      flex: 1;
+      background: #080d18;
       color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 0.9rem;
+      outline: none;
+    }
+    input[type="text"]:focus { border-color: var(--cyan); }
+    .btn-mic {
+      background: #1a2742;
+      color: var(--text);
+      padding: 0 13px;
+      font-size: 1.05rem;
+      border: 1px solid var(--border);
+    }
+    .btn-mic.listening { background: var(--red); color: #fff; }
+    .btn-send {
+      background: var(--cyan);
+      color: #04101c;
+      padding: 0 15px;
+      font-size: 0.88rem;
     }
 
-    .meta {
-      font-size: 11px;
-      color: var(--text-muted);
-      padding: 0 2px;
-      display: flex;
-      align-items: center;
+    .mood-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
       gap: 6px;
     }
-
-    .meta-badge {
-      padding: 1px 6px;
-      border-radius: 4px;
-      background: rgba(255, 255, 255, 0.06);
-      color: var(--text-secondary);
-      font-size: 10px;
-      font-weight: 500;
-      letter-spacing: 0.02em;
-    }
-
-    footer {
-      padding: 12px 20px 18px;
-      border-top: 1px solid var(--border);
-      background: var(--bg);
-    }
-
-    .dock {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 6px 6px 6px 14px;
-      border-radius: var(--radius-lg);
-      background: var(--surface);
-      border: 1px solid var(--border-strong);
-      transition: border-color 0.15s ease;
-    }
-
-    .dock:focus-within { border-color: rgba(255, 255, 255, 0.28); }
-
-    .dock input {
-      flex: 1;
-      background: transparent;
-      border: none;
-      outline: none;
+    .mood-btn {
+      background: #152036;
       color: var(--text);
-      font-family: inherit;
-      font-size: 14px;
-      height: 36px;
-    }
-
-    .dock input::placeholder { color: var(--text-muted); }
-
-    .icon-btn {
-      width: 36px;
-      height: 36px;
-      border-radius: 10px;
       border: 1px solid var(--border);
-      background: var(--surface-elevated);
-      color: var(--text-secondary);
-      display: grid;
-      place-items: center;
-      cursor: pointer;
-      transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+      padding: 8px 4px;
+      font-size: 0.74rem;
+      border-radius: 9px;
     }
-
-    .icon-btn:hover { color: var(--text); border-color: var(--border-strong); }
-    .icon-btn.recording {
-      background: rgba(239, 68, 68, 0.15);
-      border-color: rgba(239, 68, 68, 0.5);
-      color: var(--red);
+    .mood-btn.goku {
+      border-color: rgba(255,202,40,0.6);
+      color: var(--amber);
     }
-
-    .send-btn {
-      width: 36px;
-      height: 36px;
-      border-radius: 10px;
-      border: none;
-      background: var(--accent);
-      color: var(--accent-text);
-      display: grid;
-      place-items: center;
-      cursor: pointer;
-      transition: opacity 0.15s ease;
-    }
-
-    .send-btn:hover { opacity: 0.9; }
-
-    .foot-note {
-      margin-top: 8px;
+    .util-row {
       display: flex;
-      justify-content: space-between;
-      align-items: center;
-      font-size: 11px;
-      color: var(--text-muted);
-      padding: 0 4px;
+      gap: 6px;
+      margin-top: 10px;
     }
-
-    @media (max-width: 560px) {
-      .brand-tag, .status-text { display: none; }
-      header { padding: 12px 14px; }
-      .quick-bar { padding: 8px 14px; }
-      main { padding: 16px 14px; }
-      footer { padding: 10px 14px 14px; }
+    .btn-small {
+      background: #19243b;
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 8px 11px;
+      font-size: 0.78rem;
+      white-space: nowrap;
+    }
+    .btn-danger {
+      background: rgba(255,82,82,0.14);
+      color: var(--red);
+      border: 1px solid rgba(255,82,82,0.4);
     }
   </style>
 </head>
 <body>
-  <div class="app">
-    <header>
-      <div class="brand">
-        <div class="brand-mark">
-          <div class="brand-eyes"><span></span><span></span></div>
-        </div>
-        <span class="brand-title">Carbon</span>
-        <span class="brand-tag">Mark 5</span>
-      </div>
 
-      <div class="header-actions">
-        <div class="status-pill" title="Robot connection status">
-          <span class="dot" id="statusDot"></span>
-          <span class="status-text" id="statusLabel">Disconnected</span>
-        </div>
-        <button class="btn-primary" id="connectBtn">Connect</button>
+  <div class="card topbar">
+    <div class="brand">
+      <h1>CARBON MARK 5</h1>
+      <div class="badges">
+        <span id="bleBadge" class="pill">BLE: Offline</span>
+        <span id="apiBadge" class="pill">Cloud: Checking...</span>
+        <span id="eventBadge" class="pill" style="display:none;"></span>
       </div>
-    </header>
-
-    <div class="quick-bar">
-      <span class="quick-label">Instant</span>
-      <button class="chip" data-state="HAPPY">Happy</button>
-      <button class="chip" data-state="ANGRY">Angry</button>
-      <button class="chip" data-state="SAD">Sad</button>
-      <button class="chip" data-state="LOVE">Love</button>
-      <button class="chip" data-state="SURPRISED">Surprised</button>
-      <button class="chip" data-state="DODGE">Dodge</button>
-      <button class="chip" data-state="GOKU">Super Saiyan</button>
-      <button class="chip" data-state="SLEEPY">Sleep</button>
-      <button class="chip" data-state="IDLE">Idle</button>
     </div>
-
-    <main id="chat">
-      <div class="empty-state" id="emptyState">
-        <h1>Carbon Mark 5</h1>
-        <p>Connect over Bluetooth, then speak or type. Voice output is routed exclusively to Carbon's speaker — this device stays silent.</p>
-      </div>
-    </main>
-
-    <footer>
-      <form class="dock" id="chatForm">
-        <input id="msgInput" type="text" placeholder="Ask Carbon anything or command a mood..." autocomplete="off" />
-        <button type="button" class="icon-btn" id="micBtn" title="Voice input (switches Carbon to Listening mode)">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
-            <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
-            <line x1="12" y1="19" x2="12" y2="22"/>
-          </svg>
-        </button>
-        <button type="submit" class="send-btn" title="Send">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <line x1="22" y1="2" x2="11" y2="13"/>
-            <polygon points="22 2 15 22 11 13 2 9 22 2"/>
-          </svg>
-        </button>
-      </form>
-      <div class="foot-note">
-        <span>Audio output: Carbon speaker only (phone muted)</span>
-        <span id="bleStateEcho">Mode: IDLE</span>
-      </div>
-    </footer>
+    <button id="bleBtn" class="btn-ble" onclick="toggleBLE()">Connect BLE</button>
   </div>
 
-  <script>
-    // ===================== BLE CONFIG (MATCHES ESP32 SKETCH) =====================
-    const SERVICE_UUID = "4fafc201-1fb5-459e-8fcc-c5c9c331914b";
-    const RX_CHAR_UUID = "beb5483e-36e1-4688-b7f5-ea07361b26a8";
+  <div class="card">
+    <div class="section-title">Voice Output Mode</div>
+    <div class="toggle-wrap">
+      <button id="btnPhoneMode" class="toggle-btn" onclick="setSpeakerMode('phone')">📱 Phone Speaker</button>
+      <button id="btnRobotMode" class="toggle-btn" onclick="setSpeakerMode('robot')">🤖 Robot Speaker</button>
+    </div>
+    <div id="modeHint" class="toggle-hint"></div>
+  </div>
 
-    let bleDevice = null;
-    let rxChar = null;
-    let isConnected = false;
+  <div class="card">
+    <div class="section-title">One-Tap Exhibition Demos</div>
+    <div class="chips">
+      <button class="chip" onclick="sendQuick('Introduce yourself to the judges in 2 sentences!')">👋 Intro</button>
+      <button class="chip" onclick="sendQuick('Tell me one mind-blowing science fact!')">🔬 Science Fact</button>
+      <button class="chip" onclick="sendQuick('Explain how you work using ESP32, OLED, and Cloud AI.')">⚙️ How I Work</button>
+      <button class="chip" onclick="sendQuick('Tell a short clean joke for the exhibition.')">😄 Joke</button>
+      <button class="chip" onclick="sendBLE('STATE:GOKU')">⚡ Super Saiyan</button>
+    </div>
+  </div>
 
-    const bleQueue = [];
-    let bleWriting = false;
+  <div class="card">
+    <div class="section-title">Talk to Carbon</div>
+    <div id="chatLog">
+      <div class="msg sys">Ready! Connect BLE to sync Carbon's OLED eyes.</div>
+    </div>
+    <div class="input-row">
+      <button id="micBtn" class="btn-mic" onclick="toggleMic()" title="Voice Input">🎤</button>
+      <input id="msgInput" type="text" placeholder="Ask Carbon anything..." onkeydown="if(event.key==='Enter') sendMessage()" />
+      <button class="btn-send" onclick="sendMessage()">Send</button>
+    </div>
+  </div>
 
-    const statusDot = document.getElementById("statusDot");
-    const statusLabel = document.getElementById("statusLabel");
-    const connectBtn = document.getElementById("connectBtn");
-    const bleStateEcho = document.getElementById("bleStateEcho");
-    const chatEl = document.getElementById("chat");
-    const emptyState = document.getElementById("emptyState");
-    const chatForm = document.getElementById("chatForm");
-    const msgInput = document.getElementById("msgInput");
-    const micBtn = document.getElementById("micBtn");
+  <div class="card">
+    <div class="section-title">OLED Expressions (11 Modes)</div>
+    <div class="mood-grid">
+      <button class="mood-btn" onclick="sendBLE('STATE:IDLE')">😐 IDLE</button>
+      <button class="mood-btn" onclick="sendBLE('STATE:HAPPY')">😊 HAPPY</button>
+      <button class="mood-btn" onclick="sendBLE('STATE:SURPRISED')">😮 WOW</button>
+      <button class="mood-btn" onclick="sendBLE('STATE:ANGRY')">😠 ANGRY</button>
+      <button class="mood-btn" onclick="sendBLE('STATE:SAD')">😢 SAD</button>
+      <button class="mood-btn" onclick="sendBLE('STATE:DODGE')">😖 DODGE</button>
+      <button class="mood-btn" onclick="sendBLE('STATE:SLEEP')">😴 SLEEP</button>
+      <button class="mood-btn goku" onclick="sendBLE('STATE:GOKU')">⚡ GOKU</button>
+      <button class="mood-btn" onclick="sendBLE('STATE:LISTENING')">👂 LISTEN</button>
+      <button class="mood-btn" onclick="sendBLE('STATE:THINKING')">🤔 THINK</button>
+      <button class="mood-btn" onclick="sendBLE('STATE:SPEAKING')">🗣️ SPEAK</button>
+      <button class="mood-btn" onclick="sendBLE('PING')">📡 PING</button>
+    </div>
 
-    function setBleUI(connected) {
-      isConnected = connected;
-      statusDot.classList.toggle("connected", connected);
-      statusLabel.textContent = connected ? "Connected" : "Disconnected";
-      connectBtn.textContent = connected ? "Disconnect" : "Connect";
-      connectBtn.classList.toggle("connected", connected);
-    }
+    <div class="util-row">
+      <input id="oledTextInput" type="text" placeholder="Show caption on OLED..." onkeydown="if(event.key==='Enter') sendOledText()" />
+      <button class="btn-small" onclick="sendOledText()">OLED Text</button>
+      <button class="btn-small btn-danger" onclick="resetCarbonWifi()" title="Wipe saved Wi-Fi on ESP32">Wi-Fi Reset</button>
+    </div>
+  </div>
 
-    function sendBle(command) {
-      if (command.startsWith("STATE:")) {
-        bleStateEcho.textContent = "Mode: " + command.slice(6);
+  <audio id="audioPlayer" playsinline style="display:none;"></audio>
+
+<script>
+  const SERVICE_UUID = '4fafc201-1fb5-459e-8fcc-c5c9c331914b';
+  const RX_CHAR_UUID = 'beb5483e-36e1-4688-b7f5-ea07361b26a8';
+  const TX_CHAR_UUID = 'beb5483e-36e1-4688-b7f5-ea07361b26a9';
+
+  const sessionId = 'sess_' + Math.random().toString(36).slice(2, 10);
+  let speakerMode = localStorage.getItem('carbon_speaker_mode') || 'phone';
+
+  let bleDevice = null;
+  let rxChar = null;
+  let txChar = null;
+  let bleQueue = Promise.resolve();
+  let lastReplyData = null;
+
+  const audioPlayer = document.getElementById('audioPlayer');
+  const chatLog = document.getElementById('chatLog');
+  const msgInput = document.getElementById('msgInput');
+  const bleBadge = document.getElementById('bleBadge');
+  const apiBadge = document.getElementById('apiBadge');
+  const eventBadge = document.getElementById('eventBadge');
+  const bleBtn = document.getElementById('bleBtn');
+
+  function setSpeakerMode(mode) {
+    speakerMode = mode;
+    localStorage.setItem('carbon_speaker_mode', mode);
+    document.getElementById('btnPhoneMode').classList.toggle('active', mode === 'phone');
+    document.getElementById('btnRobotMode').classList.toggle('active', mode === 'robot');
+    document.getElementById('modeHint').textContent = (mode === 'phone')
+      ? 'Phone plays neural AI voice; Carbon syncs OLED eyes over BLE (no ESP32 Wi-Fi needed).'
+      : 'Phone stays silent; ESP32 streams 8 kHz PCM audio over Wi-Fi to PAM8403 speaker.';
+    unlockPhoneAudio();
+  }
+
+  function unlockPhoneAudio() {
+    try {
+      if (!audioPlayer.src) {
+        audioPlayer.src = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+        audioPlayer.play().then(() => audioPlayer.pause()).catch(() => {});
       }
-      if (!isConnected || !rxChar) return Promise.resolve();
-      return new Promise((resolve) => {
-        bleQueue.push({ command, resolve });
-        drainBleQueue();
+    } catch (_) {}
+  }
+
+  async function checkHealth() {
+    try {
+      const r = await fetch('/api/health');
+      const d = await r.json();
+      const ready = [];
+      if (d.gemini_ready) ready.push('Gemini');
+      if (d.groq_ready) ready.push('Groq');
+      if (ready.length > 0) {
+        apiBadge.textContent = 'AI: ' + ready.join(' + ');
+        apiBadge.className = 'pill ok';
+      } else {
+        apiBadge.textContent = 'AI: Add API Keys in Render ENV';
+        apiBadge.className = 'pill err';
+      }
+    } catch (_) {
+      apiBadge.textContent = 'Cloud: Waking up...';
+      apiBadge.className = 'pill warn';
+    }
+  }
+  checkHealth();
+  setInterval(checkHealth, 240000);
+
+  function addMsg(kind, text, meta = '') {
+    const div = document.createElement('div');
+    div.className = 'msg ' + kind;
+    if (meta) {
+      const m = document.createElement('span');
+      m.className = 'msg-meta';
+      m.textContent = meta;
+      div.appendChild(m);
+    }
+    const body = document.createElement('span');
+    body.textContent = text;
+    div.appendChild(body);
+    chatLog.appendChild(div);
+    chatLog.scrollTop = chatLog.scrollHeight;
+  }
+
+  function flashEvent(text) {
+    eventBadge.textContent = text;
+    eventBadge.className = 'pill ok';
+    eventBadge.style.display = 'inline-block';
+    clearTimeout(flashEvent._t);
+    flashEvent._t = setTimeout(() => { eventBadge.style.display = 'none'; }, 3500);
+  }
+
+  async function toggleBLE() {
+    unlockPhoneAudio();
+    if (bleDevice && bleDevice.gatt.connected) {
+      bleDevice.gatt.disconnect();
+      return;
+    }
+    if (!navigator.bluetooth) {
+      addMsg('sys', 'Web Bluetooth not supported here. Open this page in Google Chrome on Android.');
+      return;
+    }
+    try {
+      bleBadge.textContent = 'BLE: Scanning...';
+      bleBadge.className = 'pill warn';
+
+      bleDevice = await navigator.bluetooth.requestDevice({
+        filters: [{ namePrefix: 'Carbon' }],
+        optionalServices: [SERVICE_UUID],
       });
-    }
 
-    async function drainBleQueue() {
-      if (bleWriting || bleQueue.length === 0) return;
-      bleWriting = true;
-      const encoder = new TextEncoder();
-      while (bleQueue.length > 0) {
-        const { command, resolve } = bleQueue.shift();
-        try {
-          if (rxChar && isConnected) {
-            await rxChar.writeValue(encoder.encode(command));
-            await new Promise((r) => setTimeout(r, 45));
-          }
-        } catch (err) {
-          console.warn("[BLE write warning]", command, err);
-        }
-        resolve();
-      }
-      bleWriting = false;
-    }
+      bleDevice.addEventListener('gattserverdisconnected', () => {
+        rxChar = null;
+        txChar = null;
+        bleBadge.textContent = 'BLE: Disconnected';
+        bleBadge.className = 'pill warn';
+        bleBtn.textContent = 'Connect BLE';
+        bleBtn.classList.remove('connected');
+      });
 
-    connectBtn.addEventListener("click", async () => {
-      if (isConnected && bleDevice) {
-        bleDevice.gatt.disconnect();
-        setBleUI(false);
-        return;
-      }
-      if (!navigator.bluetooth) {
-        appendMessage("bot", "Web Bluetooth requires Chrome on Android, Windows, or macOS.", "BLE");
-        return;
-      }
-      try {
-        bleDevice = await navigator.bluetooth.requestDevice({
-          filters: [{ name: "Carbon" }],
-          optionalServices: [SERVICE_UUID],
-        });
-        bleDevice.addEventListener("gattserverdisconnected", () => setBleUI(false));
-        const server = await bleDevice.gatt.connect();
-        const service = await server.getPrimaryService(SERVICE_UUID);
-        rxChar = await service.getCharacteristic(RX_CHAR_UUID);
-        setBleUI(true);
-      } catch (err) {
-        console.error(err);
-      }
-    });
-
-    // ===================== INSTANT EMOTION FAST-PATH (ZERO JUDGE WAIT) =====================
-    const INSTANT_PATTERNS = [
-      { re: /\b(super\s*saiyan|goku|power\s*up|kamehameha)\b/i, state: "GOKU" },
-      { re: /\b(angry|mad|furious|annoyed|rage)\b/i, state: "ANGRY" },
-      { re: /\b(sad|cry|upset|unhappy)\b/i, state: "SAD" },
-      { re: /\b(love|heart|cute)\b/i, state: "LOVE" },
-      { re: /\b(happy|smile|excited|cheerful)\b/i, state: "HAPPY" },
-      { re: /\b(surprised|shocked|boo|scare)\b/i, state: "SURPRISED" },
-      { re: /\b(sleep|sleepy|nap|good\s*night)\b/i, state: "SLEEPY" },
-      { re: /\b(dodge|duck)\b/i, state: "DODGE" },
-    ];
-
-    function matchInstantState(text) {
-      if (text.length > 85) return null;
-      for (const item of INSTANT_PATTERNS) {
-        if (item.re.test(text)) return item.state;
-      }
-      return null;
-    }
-
-    document.querySelectorAll(".chip").forEach((btn) => {
-      btn.addEventListener("click", () => sendBle("STATE:" + btn.dataset.state));
-    });
-
-    function appendMessage(role, text, badge = "") {
-      if (emptyState) emptyState.remove();
-      const wrap = document.createElement("div");
-      wrap.className = "msg " + role;
-
-      const bubble = document.createElement("div");
-      bubble.className = "bubble";
-      bubble.textContent = text;
-      wrap.appendChild(bubble);
-
-      if (badge) {
-        const meta = document.createElement("div");
-        meta.className = "meta";
-        meta.innerHTML = `<span class="meta-badge">${badge}</span>`;
-        wrap.appendChild(meta);
-      }
-
-      chatEl.appendChild(wrap);
-      chatEl.scrollTop = chatEl.scrollHeight;
-    }
-
-    async function handlePrompt(rawText) {
-      const text = rawText.trim();
-      if (!text) return;
-
-      appendMessage("user", text);
-
-      const instantState = matchInstantState(text);
-      if (instantState) {
-        await sendBle("STATE:" + instantState);
-      } else {
-        await sendBle("STATE:THINK");
-      }
+      const server = await bleDevice.gatt.connect();
+      const service = await server.getPrimaryService(SERVICE_UUID);
+      rxChar = await service.getCharacteristic(RX_CHAR_UUID);
 
       try {
-        const resp = await fetch("/api/chat", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ message: text }),
-        });
-        const data = await resp.json();
-        const reply = data.reply || "Done.";
-        const mood = (data.mood || instantState || "IDLE").toUpperCase();
-        const audioId = data.audio_id || null;
+        txChar = await service.getCharacteristic(TX_CHAR_UUID);
+        await txChar.startNotifications();
+        txChar.addEventListener('characteristicvaluechanged', onBleNotify);
+      } catch (_) {}
 
-        appendMessage("bot", reply, data.instant ? `${mood} · INSTANT` : `${mood} · ROBOT SPEAKER`);
+      bleBadge.textContent = 'BLE: ' + (bleDevice.name || 'Carbon');
+      bleBadge.className = 'pill ok';
+      bleBtn.textContent = 'Disconnect';
+      bleBtn.classList.add('connected');
+      addMsg('sys', 'Connected to ' + (bleDevice.name || 'Carbon') + '!');
+      sendBLE('STATE:HAPPY');
+    } catch (err) {
+      bleBadge.textContent = 'BLE: Offline';
+      bleBadge.className = 'pill';
+      if (err.name !== 'NotFoundError') {
+        addMsg('sys', 'BLE error: ' + err.message);
+      }
+    }
+  }
 
-        // Phone voice output is intentionally disabled — Carbon speaks over WiFi + PAM8403
-        if (audioId) {
-          await sendBle("STATE:SPEAK");
-          await sendBle(`AUDIO:${audioId}|${mood}`);
+  function onBleNotify(event) {
+    const msg = new TextDecoder().decode(event.target.value).trim();
+    if (!msg) return;
+    if (msg === 'EVENT:TAP') flashEvent('👆 Head Tapped');
+    else if (msg === 'EVENT:CLAP') flashEvent('👏 Clap Heard');
+    else if (msg === 'EVENT:GOKU') flashEvent('⚡ SUPER SAIYAN!');
+    else if (msg === 'EVENT:AUDIO_DONE') flashEvent('🔊 Robot Done');
+    else if (msg === 'PONG') flashEvent('📡 PONG OK');
+    else if (msg.startsWith('ERR:NO_WIFI')) {
+      flashEvent('⚠️ ESP32 Offline -> Phone Audio');
+      addMsg('sys', 'ESP32 Wi-Fi offline — playing reply on Phone Speaker instead!');
+      if (lastReplyData) playOnPhone(lastReplyData.mp3_url, lastReplyData.reply, lastReplyData.mood);
+    } else if (msg.startsWith('ERR:')) {
+      addMsg('sys', 'Carbon reported: ' + msg);
+    }
+  }
+
+  function sendBLE(cmd) {
+    if (!rxChar) return Promise.resolve();
+    const bytes = new TextEncoder().encode(cmd);
+    bleQueue = bleQueue.then(async () => {
+      try {
+        if (rxChar.properties.writeWithoutResponse) {
+          await rxChar.writeValueWithoutResponse(bytes);
         } else {
-          await sendBle("STATE:SPEAK");
-          const estMs = Math.min(7000, Math.max(1800, reply.length * 65));
-          setTimeout(() => sendBle("STATE:" + mood), estMs);
+          await rxChar.writeValue(bytes);
         }
+        await new Promise(r => setTimeout(r, 35));
       } catch (err) {
-        console.error(err);
-        appendMessage("bot", "Could not reach Carbon Cloud server.", "ERROR");
-        await sendBle("STATE:IDLE");
+        console.warn('BLE write failed:', err);
       }
-    }
-
-    chatForm.addEventListener("submit", (e) => {
-      e.preventDefault();
-      const text = msgInput.value;
-      msgInput.value = "";
-      handlePrompt(text);
     });
+    return bleQueue;
+  }
 
-    // ===================== VOICE INPUT (GUARANTEED LISTEN MODE) =====================
-    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    let recognition = null;
-    let isListening = false;
-    let gotTranscript = false;
+  async function playOnPhone(mp3Url, fallbackText, postMood) {
+    const finishMood = () => {
+      const target = postMood || 'HAPPY';
+      sendBLE('STATE:' + target);
+      if (target !== 'IDLE') {
+        setTimeout(() => sendBLE('STATE:IDLE'), 3500);
+      }
+    };
 
-    if (SpeechRecognition) {
-      recognition = new SpeechRecognition();
-      recognition.lang = "en-US";
-      recognition.interimResults = false;
-      recognition.maxAlternatives = 1;
+    sendBLE('STATE:SPEAKING');
 
-      recognition.onstart = () => {
-        isListening = true;
-        gotTranscript = false;
-        micBtn.classList.add("recording");
-        statusDot.classList.add("listening");
-        sendBle("STATE:LISTEN");
-      };
-
-      recognition.onresult = (event) => {
-        const transcript = event.results[0][0].transcript;
-        gotTranscript = true;
-        handlePrompt(transcript);
-      };
-
-      recognition.onerror = () => {
-        isListening = false;
-        micBtn.classList.remove("recording");
-        statusDot.classList.remove("listening");
-        if (!gotTranscript) sendBle("STATE:IDLE");
-      };
-
-      recognition.onend = () => {
-        isListening = false;
-        micBtn.classList.remove("recording");
-        statusDot.classList.remove("listening");
-        if (!gotTranscript) sendBle("STATE:IDLE");
-      };
+    if (mp3Url) {
+      try {
+        audioPlayer.pause();
+        audioPlayer.src = mp3Url + '?t=' + Date.now();
+        audioPlayer.onended = finishMood;
+        audioPlayer.onerror = () => speakBrowserFallback(fallbackText, finishMood);
+        await audioPlayer.play();
+        return;
+      } catch (_) {}
     }
+    speakBrowserFallback(fallbackText, finishMood);
+  }
 
-    micBtn.addEventListener("click", () => {
-      if (!recognition) {
-        appendMessage("bot", "Voice input requires Chrome on Android or Desktop.", "MIC");
+  function speakBrowserFallback(text, onDone) {
+    if ('speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(text);
+      u.rate = 1.05;
+      u.onend = onDone;
+      u.onerror = onDone;
+      window.speechSynthesis.speak(u);
+    } else {
+      setTimeout(onDone, 1800);
+    }
+  }
+
+  function sendQuick(text) {
+    msgInput.value = text;
+    sendMessage();
+  }
+
+  async function sendMessage() {
+    unlockPhoneAudio();
+    const text = msgInput.value.trim();
+    if (!text) return;
+    msgInput.value = '';
+
+    addMsg('user', text);
+    sendBLE('STATE:THINKING');
+
+    try {
+      const resp = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: text,
+          session_id: sessionId,
+          need_pcm: speakerMode === 'robot',
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || data.error) {
+        addMsg('sys', data.error || 'Server error.');
+        sendBLE('STATE:SAD');
         return;
       }
-      if (isListening) {
-        recognition.stop();
+
+      lastReplyData = data;
+      addMsg('bot', data.reply, `${data.provider || 'AI'} • ${data.mood}`);
+
+      if (speakerMode === 'robot' && rxChar && data.has_pcm && data.audio_id) {
+        sendBLE(`AUDIO:${data.audio_id}|${data.mood}`);
+      } else if (speakerMode === 'robot' && !rxChar) {
+        addMsg('sys', 'Robot not connected over BLE — playing on Phone Speaker.');
+        playOnPhone(data.mp3_url, data.reply, data.mood);
       } else {
-        sendBle("STATE:LISTEN");
-        recognition.start();
+        playOnPhone(data.mp3_url, data.reply, data.mood);
       }
-    });
-  </script>
+    } catch (err) {
+      addMsg('sys', 'Network error (Render may be waking up): ' + err.message);
+      sendBLE('STATE:IDLE');
+    }
+  }
+
+  let recognition = null;
+  let isListening = false;
+
+  function toggleMic() {
+    unlockPhoneAudio();
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) {
+      addMsg('sys', 'Voice input needs Chrome browser.');
+      return;
+    }
+    const micBtn = document.getElementById('micBtn');
+    if (isListening && recognition) {
+      recognition.stop();
+      return;
+    }
+    recognition = new SR();
+    recognition.lang = 'en-IN';
+    recognition.interimResults = false;
+    recognition.onstart = () => {
+      isListening = true;
+      micBtn.classList.add('listening');
+      sendBLE('STATE:LISTENING');
+    };
+    recognition.onresult = (e) => {
+      const transcript = e.results[0][0].transcript;
+      msgInput.value = transcript;
+      sendMessage();
+    };
+    recognition.onerror = () => {
+      sendBLE('STATE:IDLE');
+    };
+    recognition.onend = () => {
+      isListening = false;
+      micBtn.classList.remove('listening');
+    };
+    recognition.start();
+  }
+
+  function sendOledText() {
+    const el = document.getElementById('oledTextInput');
+    const txt = el.value.trim();
+    if (!txt) return;
+    sendBLE('TEXT:' + txt.slice(0, 60));
+    addMsg('sys', 'Sent OLED text: "' + txt + '"');
+    el.value = '';
+  }
+
+  function resetCarbonWifi() {
+    if (!rxChar) {
+      addMsg('sys', 'Connect BLE first to reset Carbon Wi-Fi.');
+      return;
+    }
+    if (confirm('Erase saved Wi-Fi on Carbon and reboot into Carbon-Setup portal?')) {
+      sendBLE('WIFI:RESET');
+      addMsg('sys', 'Wi-Fi reset sent! Join "Carbon-Setup" in 5 seconds.');
+    }
+  }
+
+  setSpeakerMode(speakerMode);
+</script>
 </body>
 </html>
