@@ -1,341 +1,357 @@
-import asyncio
-import io
 import os
-import re
 import time
-import uuid
-from collections import OrderedDict
-
+import threading
 import requests
-from flask import Flask, Response, jsonify, render_template, request, send_from_directory
-
-try:
-    import edge_tts
-except Exception:
-    edge_tts = None
-
-try:
-    from gtts import gTTS
-except Exception:
-    gTTS = None
-
-try:
-    import miniaudio
-except Exception:
-    miniaudio = None
+from flask import Flask, jsonify, request, render_template_string
 
 app = Flask(__name__)
 
-# ============================================================
-# CONFIG & IN-MEMORY CACHES (KEEP GUNICORN AT --workers 1)
-# ============================================================
-VALID_MOODS = {
-    "IDLE", "LISTENING", "THINKING", "SPEAKING",
-    "HAPPY", "ANGRY", "SAD", "SURPRISED",
-    "DODGE", "SLEEP", "GOKU",
+state_lock = threading.Lock()
+carbon_state = {
+    "mode": "idle",       # idle | listening | thinking | speaking
+    "reply": "",
+    "reply_id": 0,
+    "updated_at": time.time(),
 }
 
-SYSTEM_PROMPT = (
-    "You are Carbon (Mark 5), a witty, friendly desktop AI companion robot built with an ESP32 and OLED face "
-    "for a school science exhibition. Keep every reply concise (1 to 3 short spoken sentences, under 45 words), "
-    "natural to speak aloud, and free of markdown, bullet points, or emojis. "
-    "Always start your response with a mood tag in square brackets chosen from: "
-    "[HAPPY], [SURPRISED], [ANGRY], [SAD], [THINKING], [GOKU], or [IDLE]. "
-    "Example: [HAPPY] Hi! I am Carbon Mark 5, ready to help."
-)
 
-AUDIO_CACHE = OrderedDict()   # audio_id -> {"mp3": bytes, "pcm": bytes, "ts": float}
-MAX_CACHE_ITEMS = 30
-CHAT_SESSIONS = OrderedDict() # session_id -> list of {"role": str, "content": str}
-MAX_SESSIONS = 25
+def set_state(mode=None, reply=None):
+    with state_lock:
+        if mode is not None:
+            carbon_state["mode"] = mode
+        if reply is not None:
+            carbon_state["reply"] = reply
+            carbon_state["reply_id"] += 1
+        carbon_state["updated_at"] = time.time()
+        return dict(carbon_state)
 
 
-# ============================================================
-# HELPER FUNCTIONS
-# ============================================================
-def get_keys():
-    gemini = (os.getenv("GEMINI_API_KEY") or "").strip()
-    groq = (os.getenv("GROQ_API_KEY") or "").strip()
-    return gemini, groq
-
-
-def clean_for_speech(text: str) -> str:
-    text = re.sub(r"[*_`#~>|]", "", text)
-    text = re.sub(r"\s+", " ", text).strip()
-    return text
-
-
-def parse_mood_and_reply(raw: str):
-    raw = (raw or "").strip()
-    mood = "HAPPY"
-    m = re.match(r"^\[(?:MOOD:)?([A-Za-z]+)\]\s*(.*)$", raw, flags=re.DOTALL)
-    if m:
-        candidate = m.group(1).upper()
-        if candidate in VALID_MOODS:
-            mood = candidate
-        reply = m.group(2).strip()
-    else:
-        reply = raw
-
-    reply = clean_for_speech(reply)
-    if not reply:
-        reply = "Systems online and ready!"
-    return mood, reply
-
-
-def ask_gemini(history, api_key: str) -> str:
-    models = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"]
-    contents = []
-    for turn in history:
-        role = "model" if turn["role"] == "assistant" else "user"
-        contents.append({"role": role, "parts": [{"text": turn["content"]}]})
-
-    payload = {
-        "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
-        "contents": contents,
-        "generationConfig": {"temperature": 0.7, "maxOutputTokens": 160},
-    }
-
-    last_err = None
-    for model in models:
-        url = (
-            f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{model}:generateContent?key={api_key}"
-        )
-        try:
-            resp = requests.post(url, json=payload, timeout=18)
-            if resp.status_code == 200:
-                data = resp.json()
-                text = data["candidates"][0]["content"]["parts"][0]["text"]
-                if text:
-                    return text
-            last_err = f"Gemini {model} HTTP {resp.status_code}"
-        except Exception as exc:
-            last_err = str(exc)
-    raise RuntimeError(last_err or "Gemini request failed")
-
-
-def ask_groq(history, api_key: str) -> str:
-    models = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"]
-    messages = [{"role": "system", "content": SYSTEM_PROMPT}] + history
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-    }
-
-    last_err = None
-    for model in models:
-        payload = {
-            "model": model,
-            "messages": messages,
-            "temperature": 0.7,
-            "max_tokens": 160,
-        }
-        try:
-            resp = requests.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                headers=headers,
-                json=payload,
-                timeout=18,
-            )
-            if resp.status_code == 200:
-                data = resp.json()
-                text = data["choices"][0]["message"]["content"]
-                if text:
-                    return text
-            last_err = f"Groq {model} HTTP {resp.status_code}"
-        except Exception as exc:
-            last_err = str(exc)
-    raise RuntimeError(last_err or "Groq request failed")
-
-
-def synthesize_mp3(text: str) -> bytes:
-    # 1. Primary: Edge-TTS neural voice
-    if edge_tts is not None:
-        try:
-            async def _gen():
-                voice = os.getenv("CARBON_VOICE", "en-US-AriaNeural")
-                comm = edge_tts.Communicate(text, voice=voice, rate="+6%")
-                buf = bytearray()
-                async for chunk in comm.stream():
-                    if chunk["type"] == "audio":
-                        buf.extend(chunk["data"])
-                return bytes(buf)
-
-            loop = asyncio.new_event_loop()
-            try:
-                mp3_bytes = loop.run_until_complete(_gen())
-            finally:
-                loop.close()
-            if mp3_bytes:
-                return mp3_bytes
-        except Exception as exc:
-            app.logger.warning(f"Edge-TTS fallback triggered: {exc}")
-
-    # 2. Fallback: gTTS
-    if gTTS is not None:
-        buf = io.BytesIO()
-        gTTS(text=text, lang="en").write_to_fp(buf)
-        return buf.getvalue()
-
-    return b""
-
-
-def mp3_to_esp32_pcm(mp3_bytes: bytes) -> bytes:
-    """Convert MP3 to 8-bit unsigned 8000 Hz mono PCM for ESP32 GPIO 25 DAC."""
-    if not mp3_bytes or miniaudio is None:
-        return b""
-    try:
-        decoded = miniaudio.decode(
-            mp3_bytes,
-            output_format=miniaudio.SampleFormat.SIGNED16,
-            nchannels=1,
-            sample_rate=8000,
-        )
-        samples = decoded.samples
-        if not samples:
-            return b""
-
-        # Normalize loudness cleanly so the PAM8403 sounds clear without clipping
-        peak = max(abs(s) for s in samples) or 1
-        gain = min(2.2, 29000.0 / peak)
-        out = bytearray(len(samples))
-        for i, s in enumerate(samples):
-            val = int(s * gain)
-            if val > 32767:
-                val = 32767
-            elif val < -32768:
-                val = -32768
-            out[i] = (val >> 8) + 128
-        return bytes(out)
-    except Exception as exc:
-        app.logger.warning(f"PCM conversion failed: {exc}")
-        return b""
-
-
-def store_audio(mp3_bytes: bytes, pcm_bytes: bytes) -> str:
-    audio_id = uuid.uuid4().hex[:10]
-    AUDIO_CACHE[audio_id] = {
-        "mp3": mp3_bytes,
-        "pcm": pcm_bytes,
-        "ts": time.time(),
-    }
-    while len(AUDIO_CACHE) > MAX_CACHE_ITEMS:
-        AUDIO_CACHE.popitem(last=False)
-    return audio_id
-
-
-# ============================================================
-# ROUTES
-# ============================================================
-@app.route("/")
-def index():
-    # Works whether index.html is inside templates/ OR in the repo root
-    if os.path.exists(os.path.join(app.root_path, "templates", "index.html")):
-        return render_template("index.html")
-    return send_from_directory(app.root_path, "index.html")
-
-
-@app.route("/api/health")
+@app.route("/", methods=["GET"])
 def health():
-    gemini, groq = get_keys()
     return jsonify({
         "status": "ok",
-        "gemini_ready": bool(gemini),
-        "groq_ready": bool(groq),
-        "pcm_ready": miniaudio is not None,
-        "cached_clips": len(AUDIO_CACHE),
+        "service": "Carbon Audio & OLED Sync Backend",
+        "endpoints": ["/state", "/speak", "/chat", "/speaker"],
     })
 
 
-@app.route("/api/chat", methods=["POST"])
-def chat():
+@app.route("/state", methods=["GET", "POST"])
+def state():
+    if request.method == "POST":
+        data = request.get_json(silent=True) or {}
+        mode = data.get("mode")
+        reply = data.get("reply")
+        return jsonify(set_state(mode=mode, reply=reply))
+    with state_lock:
+        return jsonify(dict(carbon_state))
+
+
+@app.route("/speak", methods=["POST"])
+def speak():
+    """Push any text string to the mobile phone speaker."""
     data = request.get_json(silent=True) or {}
-    message = (data.get("message") or "").strip()
-    session_id = (data.get("session_id") or "default").strip()[:32]
-    need_pcm = bool(data.get("need_pcm", True))
-
-    if not message:
-        return jsonify({"error": "Message is empty."}), 400
-
-    gemini_key, groq_key = get_keys()
-    if not gemini_key and not groq_key:
-        return jsonify({
-            "error": "No API keys found! Set GEMINI_API_KEY and/or GROQ_API_KEY in Render -> Environment."
-        }), 500
-
-    history = CHAT_SESSIONS.get(session_id, [])
-    history.append({"role": "user", "content": message})
-    history = history[-10:]  # Keep last 5 exchanges
-
-    raw_reply = None
-    provider = None
-    errors = []
-
-    if gemini_key:
-        try:
-            raw_reply = ask_gemini(history, gemini_key)
-            provider = "Gemini"
-        except Exception as exc:
-            errors.append(str(exc))
-
-    if raw_reply is None and groq_key:
-        try:
-            raw_reply = ask_groq(history, groq_key)
-            provider = "Groq"
-        except Exception as exc:
-            errors.append(str(exc))
-
-    if raw_reply is None:
-        return jsonify({"error": "AI failed: " + " | ".join(errors)}), 502
-
-    mood, reply = parse_mood_and_reply(raw_reply)
-    history.append({"role": "assistant", "content": reply})
-    CHAT_SESSIONS[session_id] = history[-10:]
-    while len(CHAT_SESSIONS) > MAX_SESSIONS:
-        CHAT_SESSIONS.popitem(last=False)
-
-    # Generate audio
-    mp3_bytes = synthesize_mp3(reply)
-    pcm_bytes = mp3_to_esp32_pcm(mp3_bytes) if (need_pcm and mp3_bytes) else b""
-    audio_id = store_audio(mp3_bytes, pcm_bytes) if mp3_bytes else ""
-
-    return jsonify({
-        "reply": reply,
-        "mood": mood,
-        "provider": provider,
-        "audio_id": audio_id,
-        "has_mp3": bool(mp3_bytes),
-        "has_pcm": bool(pcm_bytes),
-        "mp3_url": f"/api/audio_mp3/{audio_id}" if mp3_bytes else "",
-        "pcm_url": f"/api/audio/{audio_id}" if pcm_bytes else "",
-    })
+    text = (data.get("text") or data.get("reply") or "").strip()
+    if not text:
+        return jsonify({"error": "Missing 'text' field"}), 400
+    updated = set_state(mode="speaking", reply=text)
+    return jsonify(updated)
 
 
-@app.route("/api/audio/<audio_id>")
-def get_esp32_pcm(audio_id):
-    item = AUDIO_CACHE.get(audio_id)
-    if not item or not item.get("pcm"):
-        return Response("Audio clip not found", status=404)
-    return Response(
-        item["pcm"],
-        mimetype="application/octet-stream",
-        headers={"Content-Length": str(len(item["pcm"])), "Cache-Control": "no-store"},
-    )
+@app.route("/chat", methods=["POST"])
+def chat():
+    """Optional end-to-end prompt handler using Gemini API + phone speaker output."""
+    data = request.get_json(silent=True) or {}
+    prompt = (data.get("prompt") or "").strip()
+    if not prompt:
+        return jsonify({"error": "Missing 'prompt' field"}), 400
+
+    set_state(mode="thinking")
+
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        fallback = f"You said: {prompt}. Set GEMINI_API_KEY on Render to enable full AI replies."
+        return jsonify(set_state(mode="speaking", reply=fallback))
+
+    try:
+        url = (
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            f"gemini-2.5-flash:generateContent?key={api_key}"
+        )
+        payload = {
+            "contents": [
+                {
+                    "parts": [
+                        {
+                            "text": (
+                                "You are Carbon, a concise, friendly desktop AI companion. "
+                                "Reply in 1 to 3 short spoken sentences without markdown symbols.
+
+"
+                                f"User: {prompt}"
+                            )
+                        }
+                    ]
+                }
+            ]
+        }
+        resp = requests.post(url, json=payload, timeout=20)
+        resp.raise_for_status()
+        body = resp.json()
+        reply_text = (
+            body.get("candidates", [{}])[0]
+            .get("content", {})
+            .get("parts", [{}])[0]
+            .get("text", "")
+            .strip()
+        )
+        if not reply_text:
+            reply_text = "I received your message, but had no text to speak."
+        return jsonify(set_state(mode="speaking", reply=reply_text))
+    except Exception as exc:
+        err_reply = "Sorry, I ran into a network issue reaching the AI service."
+        updated = set_state(mode="speaking", reply=err_reply)
+        updated["detail"] = str(exc)
+        return jsonify(updated), 502
 
 
-@app.route("/api/audio_mp3/<audio_id>")
-def get_phone_mp3(audio_id):
-    item = AUDIO_CACHE.get(audio_id)
-    if not item or not item.get("mp3"):
-        return Response("Audio clip not found", status=404)
-    return Response(
-        item["mp3"],
-        mimetype="audio/mpeg",
-        headers={"Content-Length": str(len(item["mp3"])), "Cache-Control": "no-store"},
-    )
+SPEAKER_HTML = """<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Carbon Audio Link</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: #0b0f17;
+      color: #f1f5f9;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .card {
+      width: 100%;
+      max-width: 420px;
+      background: #131a29;
+      border: 1px solid #243047;
+      border-radius: 18px;
+      padding: 24px;
+      text-align: center;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+    }
+    h1 { margin: 0 0 6px; font-size: 22px; letter-spacing: 0.4px; }
+    .sub { color: #94a3b8; font-size: 13px; margin-bottom: 20px; }
+    .badge {
+      display: inline-block;
+      padding: 6px 14px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.8px;
+      background: #1e293b;
+      color: #38bdf8;
+      margin-bottom: 18px;
+    }
+    button {
+      width: 100%;
+      padding: 14px 18px;
+      border: none;
+      border-radius: 12px;
+      font-size: 16px;
+      font-weight: 600;
+      cursor: pointer;
+      margin-bottom: 12px;
+      transition: transform 0.08s ease, opacity 0.15s ease;
+    }
+    button:active { transform: scale(0.98); }
+    #armBtn { background: #0284c7; color: #fff; }
+    #armBtn.connected { background: #059669; }
+    #micBtn { background: #1e293b; color: #e2e8f0; border: 1px solid #334155; }
+    .row { display: flex; gap: 8px; margin-top: 8px; }
+    input {
+      flex: 1;
+      padding: 12px;
+      border-radius: 10px;
+      border: 1px solid #334155;
+      background: #0f172a;
+      color: #f8fafc;
+      font-size: 14px;
+    }
+    #sendBtn { width: auto; padding: 12px 16px; margin: 0; background: #2563eb; color: #fff; }
+    .reply-box {
+      margin-top: 16px;
+      padding: 14px;
+      border-radius: 12px;
+      background: #0f172a;
+      border: 1px solid #1e293b;
+      font-size: 14px;
+      line-height: 1.45;
+      color: #cbd5e1;
+      min-height: 64px;
+      text-align: left;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>CARBON AUDIO LINK</h1>
+    <div class="sub">Phone Speaker &amp; ESP32 OLED Sync</div>
+    <div id="modeBadge" class="badge">MODE: IDLE</div>
+
+    <button id="armBtn">Tap to Enable Phone Speaker</button>
+    <button id="micBtn">Hold / Tap to Talk</button>
+
+    <div class="row">
+      <input id="textInput" type="text" placeholder="Or type a message to Carbon..." />
+      <button id="sendBtn">Send</button>
+    </div>
+
+    <div id="replyBox" class="reply-box">Tap the button above once to unlock mobile audio playback.</div>
+  </div>
+
+  <script>
+    let armed = false;
+    let lastReplyId = -1;
+    let isSpeaking = false;
+
+    const armBtn = document.getElementById("armBtn");
+    const micBtn = document.getElementById("micBtn");
+    const modeBadge = document.getElementById("modeBadge");
+    const replyBox = document.getElementById("replyBox");
+    const textInput = document.getElementById("textInput");
+    const sendBtn = document.getElementById("sendBtn");
+
+    async function postState(payload) {
+      try {
+        await fetch("/state", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+      } catch (e) {}
+    }
+
+    function speakText(text) {
+      if (!armed || !text) return;
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(text);
+      utter.rate = 1.02;
+      utter.pitch = 1.0;
+
+      utter.onstart = () => {
+        isSpeaking = true;
+        modeBadge.innerText = "MODE: SPEAKING";
+        postState({ mode: "speaking" });
+      };
+      utter.onend = () => {
+        isSpeaking = false;
+        modeBadge.innerText = "MODE: IDLE";
+        postState({ mode: "idle" });
+      };
+      utter.onerror = () => {
+        isSpeaking = false;
+        modeBadge.innerText = "MODE: IDLE";
+        postState({ mode: "idle" });
+      };
+      window.speechSynthesis.speak(utter);
+    }
+
+    armBtn.onclick = async () => {
+      armed = true;
+      armBtn.classList.add("connected");
+      armBtn.innerText = "Speaker Connected";
+      // Sync current reply_id so old messages don't replay
+      try {
+        const res = await fetch("/state");
+        const data = await res.json();
+        lastReplyId = data.reply_id || 0;
+      } catch (e) {
+        lastReplyId = 0;
+      }
+      speakText("Carbon phone speaker connected.");
+      replyBox.innerText = "Listening for Carbon responses...";
+    };
+
+    async function sendPrompt(prompt) {
+      if (!prompt) return;
+      replyBox.innerText = "You: " + prompt + "\nCarbon is thinking...";
+      modeBadge.innerText = "MODE: THINKING";
+      await fetch("/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt }),
+      });
+    }
+
+    sendBtn.onclick = () => {
+      const val = textInput.value.trim();
+      if (!val) return;
+      textInput.value = "";
+      sendPrompt(val);
+    };
+
+    textInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") sendBtn.click();
+    });
+
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (SpeechRecognition) {
+      const recog = new SpeechRecognition();
+      recog.lang = "en-IN";
+      recog.interimResults = false;
+
+      micBtn.onclick = () => {
+        if (!armed) armBtn.click();
+        modeBadge.innerText = "MODE: LISTENING";
+        postState({ mode: "listening" });
+        micBtn.innerText = "Listening...";
+        recog.start();
+      };
+
+      recog.onresult = (event) => {
+        const transcript = event.results[0][0].transcript;
+        micBtn.innerText = "Hold / Tap to Talk";
+        sendPrompt(transcript);
+      };
+
+      recog.onerror = () => {
+        micBtn.innerText = "Hold / Tap to Talk";
+        postState({ mode: "idle" });
+      };
+    } else {
+      micBtn.style.display = "none";
+    }
+
+    setInterval(async () => {
+      try {
+        const res = await fetch("/state");
+        const data = await res.json();
+        if (!isSpeaking && data.mode) {
+          modeBadge.innerText = "MODE: " + data.mode.toUpperCase();
+        }
+        if (armed && typeof data.reply_id === "number" && data.reply_id > lastReplyId && data.reply) {
+          lastReplyId = data.reply_id;
+          replyBox.innerText = data.reply;
+          speakText(data.reply);
+        }
+      } catch (e) {}
+    }, 550);
+  </script>
+</body>
+</html>
+"""
+
+
+@app.route("/speaker", methods=["GET"])
+def speaker():
+    return render_template_string(SPEAKER_HTML)
 
 
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 10000))
+    port = int(os.environ.get("PORT", 5000))
     app.run(host="0.0.0.0", port=port)
