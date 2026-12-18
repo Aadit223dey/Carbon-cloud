@@ -84,9 +84,7 @@ def chat():
                         {
                             "text": (
                                 "You are Carbon, a concise, friendly desktop AI companion. "
-                                "Reply in 1 to 3 short spoken sentences without markdown symbols.
-
-"
+                                "Reply in 1 to 3 short spoken sentences without markdown symbols.\n\n"
                                 f"User: {prompt}"
                             )
                         }
@@ -114,7 +112,7 @@ def chat():
         return jsonify(updated), 502
 
 
-SPEAKER_HTML = """<!DOCTYPE html>
+SPEAKER_HTML = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
