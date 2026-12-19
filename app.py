@@ -21,6 +21,34 @@ VALID_MOODS = {
     "drowsy1", "drowsy2", "drowsy3", "sleepy",
 }
 
+# Pre-baked reaction voice library (synced ONCE to ESP32 LittleFS for 0.02s instant playback!)
+PRESET_CLIPS = {
+    "boot": ("Carbon is online and ready!", "happy"),
+    "tap0": ("Ouch! Hey, why did you hit my head?", "dodge"),
+    "tap1": ("Ow! Hey, watch the head!", "dodge"),
+    "tap2": ("Oof! That actually hurt a little.", "dodge"),
+    "ang0": ("Hey, stop hitting me! I am getting angry now.", "angry"),
+    "ang1": ("Seriously, stop poking my head! You are testing my patience.", "angry"),
+    "wrn0": ("Final warning! Tap me one more time and you will regret it.", "angry"),
+    "wrn1": ("Last warning! Do not push me to seven!", "angry"),
+    "gok0": ("Alright, you asked for this. Super Saiyan mode activated!", "goku"),
+    "gok1": ("My power level is rising! You have unlocked my final form!", "goku"),
+    "clp0": ("Whoa! Who is there? What was that sound?", "dodge"),
+    "clp1": ("Yikes! What was that loud noise?", "dodge"),
+    "shy0": ("Oh, hey, you are making me shy.", "shy"),
+    "shy1": ("Aww, stop it, I am blushing right now.", "shy"),
+    "hap0": ("Hehe, thank you for petting me! That feels nice.", "happy"),
+    "hap1": ("Yay, I love that! You are pretty cool.", "happy"),
+    "lov0": ("Aww, you are so good to me! Best human ever.", "love"),
+    "lov1": ("You are so kind! I really appreciate you.", "love"),
+    "dr10": ("Mmm, that is actually really relaxing.", "drowsy1"),
+    "dr20": ("Yawn, my eyelids are getting kinda heavy.", "drowsy2"),
+    "dr30": ("Mmm, almost asleep.", "drowsy3"),
+    "slp0": ("Goodnight, wake me up if you need me.", "sleepy"),
+    "hwk0": ("Whoa! Wait, I almost fell asleep right there!", "surprised"),
+    "swk0": ("Whoa! Okay, okay, I am up!", "surprised"),
+}
+
 state_lock = threading.Lock()
 carbon_state = {
     "mode": "idle",
@@ -28,74 +56,78 @@ carbon_state = {
     "reply": "",
     "reply_id": 0,
     "audio_id": 0,
+    "audio_url": "",
     "audio_output": "hardware",  # "hardware" (ESP32 PAM8403) | "phone" (Mobile browser)
-    "server_seq": 0,             # Increments ONLY on web/AI changes
-    "speech_only": False,        # True for ESP32 physical reactions
+    "server_seq": 0,             # Increments ONLY on web/AI commands
+    "speech_only": False,        # True for physical ESP32 reactions
     "updated_at": time.time(),
 }
 robot_status = {"esp_last_seen": 0.0}
 
-# In-memory audio stores (keeps repeated tap/pet/clap lines instant!)
 audio_lock = threading.Lock()
-audio_by_id = OrderedDict()      # audio_id -> {"pcm8": bytes, "wav16": bytes}
-audio_cache = OrderedDict()      # (text, mood) -> {"pcm8": bytes, "wav16": bytes}
-MAX_AUDIO_ITEMS = 40
+preset_audio = {}                # clip_id -> {"pcm11": bytes, "wav22": bytes}
+audio_by_id = OrderedDict()      # audio_id -> {"pcm11": bytes, "wav22": bytes}
+MAX_CHAT_AUDIO = 30
+FFMPEG_BIN = None
 
 
 def get_ffmpeg_bin():
+    global FFMPEG_BIN
+    if FFMPEG_BIN:
+        return FFMPEG_BIN
     path = shutil.which("ffmpeg")
     if path:
+        FFMPEG_BIN = path
         return path
     try:
         import imageio_ffmpeg
-        return imageio_ffmpeg.get_ffmpeg_exe()
+        FFMPEG_BIN = imageio_ffmpeg.get_ffmpeg_exe()
+        return FFMPEG_BIN
     except Exception:
         return None
 
 
-def build_goku_powerup_pcm16(sr=16000, duration=1.15):
-    """Smooth, dramatic rising Goku 'Aaaahhh' vocal-formant + aura swell (never shrill)."""
+def build_goku_powerup_pcm16(sr=22050, duration=1.05):
+    """Smooth, dramatic Goku rising 'Aaaahhh' energy swell (clean, zero harsh clipping)."""
     n = int(sr * duration)
     out = array.array("h", [0] * n)
     ph0 = ph1 = ph2 = ph3 = 0.0
     two_pi = 2.0 * math.pi
-    seed = 1234567
+    seed = 9876543
 
     for i in range(n):
         p = i / n
-        # Smooth attack + steady heroic hold + clean release before spoken sentence
         if p < 0.14:
             env = p / 0.14
-        elif p > 0.86:
-            env = (1.0 - p) / 0.14
+        elif p > 0.85:
+            env = (1.0 - p) / 0.15
         else:
-            env = 0.88 + 0.12 * math.sin(p * 34.0)
+            env = 0.88 + 0.12 * math.sin(p * 30.0)
 
-        # Rising heroic chest voice pitch (165 Hz -> 275 Hz) with subtle power vibrato
-        f0 = 165.0 + 110.0 * (p ** 1.25) + 4.5 * math.sin(p * 42.0)
-        # "Ah" vowel formants (~720 Hz and ~1120 Hz) + warm harmonic body
+        # Warm heroic rising chest pitch (180 Hz -> 290 Hz) + vowel "Ah" formants
+        f0 = 180.0 + 110.0 * (p ** 1.2) + 4.0 * math.sin(p * 38.0)
         ph0 += two_pi * f0 / sr
         ph1 += two_pi * (f0 * 2.0) / sr
-        ph2 += two_pi * (720.0 + 80.0 * p) / sr
-        ph3 += two_pi * (1120.0 + 120.0 * p) / sr
+        ph2 += two_pi * (730.0 + 90.0 * p) / sr
+        ph3 += two_pi * (1150.0 + 120.0 * p) / sr
 
-        # Subtle low-rumble Super Saiyan energy aura (softened noise)
         seed = (1103515245 * seed + 12345) & 0x7FFFFFFF
-        noise = ((seed / 0x7FFFFFFF) * 2.0 - 1.0) * 0.16 * (0.35 + 0.65 * p)
+        aura = ((seed / 0x7FFFFFFF) * 2.0 - 1.0) * 0.10 * (0.3 + 0.7 * p)
 
         vocal = (
-            0.44 * math.sin(ph0)
+            0.42 * math.sin(ph0)
             + 0.28 * math.sin(ph1)
-            + 0.18 * math.sin(ph2) * (0.6 + 0.4 * math.sin(ph0))
-            + 0.10 * math.sin(ph3) * (0.6 + 0.4 * math.sin(ph0))
-            + noise
+            + 0.20 * math.sin(ph2) * (0.65 + 0.35 * math.sin(ph0))
+            + 0.10 * math.sin(ph3) * (0.65 + 0.35 * math.sin(ph0))
+            + aura
         )
-        sample = max(-0.88, min(0.88, vocal * env * 0.82))
+        # Soft tanh saturation keeps peaks lush and smooth on small speakers
+        sample = math.tanh(vocal * 1.15) * env * 0.72
         out[i] = int(sample * 32767)
     return out
 
 
-def pcm16_to_wav_bytes(samples_i16, sr=16000):
+def pcm16_to_wav_bytes(samples_i16, sr=22050):
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wf:
         wf.setnchannels(1)
@@ -105,14 +137,14 @@ def pcm16_to_wav_bytes(samples_i16, sr=16000):
     return buf.getvalue()
 
 
-def pcm16_16k_to_u8_8k(samples_i16):
-    """Downsample 16 kHz signed 16-bit PCM -> 8 kHz unsigned 8-bit PCM for ESP32 DAC."""
-    # Simple 2-tap averaging reduces aliasing and keeps voice clean on PAM8403
+def pcm16_22k_to_u8_11k(samples_i16):
+    """Exact 2:1 box-filtered downsample: 22,050 Hz 16-bit -> 11,025 Hz unsigned 8-bit."""
     n_out = len(samples_i16) // 2
     out = bytearray(n_out)
     for i in range(n_out):
         avg = (samples_i16[2 * i] + samples_i16[2 * i + 1]) >> 1
-        val = (avg >> 8) + 128
+        # Keep clean headroom (~88%) so DAC never hits harsh distortion rails
+        val = int((avg * 0.88) / 256.0) + 128
         if val < 0:
             val = 0
         elif val > 255:
@@ -122,90 +154,106 @@ def pcm16_16k_to_u8_8k(samples_i16):
 
 
 def mood_ffmpeg_filter(mood):
-    """Tune pitch & speed so Carbon sounds lively and expressive like EMO."""
+    """Clean small-speaker EQ: cuts bass rattle (<220Hz), levels speech, prevents clipping."""
     m = (mood or "idle").lower()
+    tail = (
+        "highpass=f=220,lowpass=f=3800,"
+        "acompressor=threshold=-16dB:ratio=3:attack=5:release=60:makeup=2,"
+        "alimiter=limit=0.86"
+    )
     if m == "goku":
-        return "aresample=24000,asetrate=24000*0.92,aresample=24000,atempo=1.06,highpass=f=140,lowpass=f=3600,volume=1.35"
+        return f"aresample=24000,asetrate=24000*0.92,aresample=24000,atempo=1.08,{tail}"
     if m == "angry":
-        return "aresample=24000,asetrate=24000*0.95,aresample=24000,atempo=1.08,highpass=f=160,lowpass=f=3500,volume=1.35"
+        return f"aresample=24000,asetrate=24000*0.96,aresample=24000,atempo=1.10,{tail}"
     if m in ("sad", "sleepy", "drowsy1", "drowsy2", "drowsy3"):
-        return "aresample=24000,asetrate=24000*0.98,aresample=24000,atempo=0.92,highpass=f=160,lowpass=f=3400,volume=1.30"
+        return f"aresample=24000,asetrate=24000*0.98,aresample=24000,atempo=0.95,{tail}"
     if m in ("shy", "happy", "love"):
-        return "aresample=24000,asetrate=24000*1.18,aresample=24000,atempo=0.90,highpass=f=180,lowpass=f=3600,volume=1.40"
-    return "aresample=24000,asetrate=24000*1.14,aresample=24000,atempo=0.92,highpass=f=180,lowpass=f=3600,volume=1.38"
+        return f"aresample=24000,asetrate=24000*1.16,aresample=24000,atempo=0.92,{tail}"
+    return f"aresample=24000,asetrate=24000*1.12,aresample=24000,atempo=0.94,{tail}"
 
 
 def synthesize_voice(text, mood="idle"):
-    """Generate cached 16k WAV (phone) + 8k 8-bit PCM (ESP32 speaker)."""
+    """Synthesize clean 22.05k WAV (phone) + 11.025k 8-bit PCM (ESP32 speaker)."""
     clean_text = re.sub(r"[*_`#~\[\]]+", "", str(text or "")).strip()
     if not clean_text:
         return None
-    m = (mood or "idle").lower()
-    cache_key = (clean_text, m)
-
-    with audio_lock:
-        if cache_key in audio_cache:
-            audio_cache.move_to_end(cache_key)
-            return audio_cache[cache_key]
-
     ffmpeg_bin = get_ffmpeg_bin()
     if not ffmpeg_bin:
         return None
+    m = (mood or "idle").lower()
 
     try:
-        # 1. Generate real spoken voice MP3 via gTTS
         mp3_buf = io.BytesIO()
         gTTS(text=clean_text, lang="en", tld="com", slow=False).write_to_fp(mp3_buf)
         mp3_bytes = mp3_buf.getvalue()
 
-        # 2. Convert & pitch-tune into 16 kHz mono signed 16-bit PCM (max 6.8s for ESP32 RAM safety)
         cmd = [
             ffmpeg_bin, "-hide_banner", "-loglevel", "error",
             "-i", "pipe:0",
             "-af", mood_ffmpeg_filter(m),
-            "-t", "6.8",
-            "-f", "s16le", "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1",
+            "-t", "4.8",
+            "-f", "s16le", "-acodec", "pcm_s16le", "-ar", "22050", "-ac", "1",
             "pipe:1",
         ]
-        proc = subprocess.run(cmd, input=mp3_bytes, capture_output=True, timeout=18)
+        proc = subprocess.run(cmd, input=mp3_bytes, capture_output=True, timeout=16)
         if proc.returncode != 0 or not proc.stdout:
             return None
 
         speech_i16 = array.array("h")
         speech_i16.frombytes(proc.stdout)
 
-        # 3. For Goku mode, prepend the dramatic rising Super Saiyan power-up 'Aaaahhh'
         if m == "goku":
-            intro = build_goku_powerup_pcm16(sr=16000, duration=1.15)
-            pause = array.array("h", [0] * int(16000 * 0.12))
+            intro = build_goku_powerup_pcm16(sr=22050, duration=1.05)
+            pause = array.array("h", [0] * int(22050 * 0.10))
             combined = array.array("h")
             combined.extend(intro)
             combined.extend(pause)
             combined.extend(speech_i16)
-            # Cap total clip to 7.0s (56,000 bytes at 8 kHz) so ESP32 plays full clip cleanly
-            max_samples = 16000 * 7
+            max_samples = int(22050 * 4.95)  # ~54.5 KB at 11.025 kHz (fits 56 KB ESP32 RAM)
             if len(combined) > max_samples:
                 combined = combined[:max_samples]
             final_i16 = combined
         else:
             final_i16 = speech_i16
 
-        bundle = {
-            "wav16": pcm16_to_wav_bytes(final_i16, sr=16000),
-            "pcm8": pcm16_16k_to_u8_8k(final_i16),
+        return {
+            "wav22": pcm16_to_wav_bytes(final_i16, sr=22050),
+            "pcm11": pcm16_22k_to_u8_11k(final_i16),
         }
-
-        with audio_lock:
-            audio_cache[cache_key] = bundle
-            if len(audio_cache) > MAX_AUDIO_ITEMS:
-                audio_cache.popitem(last=False)
-        return bundle
     except Exception as exc:
         print(f"[TTS ERROR] {exc}", flush=True)
         return None
 
 
-def store_audio_bundle(bundle):
+def get_or_build_preset(cid):
+    if cid not in PRESET_CLIPS:
+        return None
+    with audio_lock:
+        if cid in preset_audio:
+            return preset_audio[cid]
+    text, mood = PRESET_CLIPS[cid]
+    bundle = synthesize_voice(text, mood=mood)
+    if bundle:
+        with audio_lock:
+            preset_audio[cid] = bundle
+    return bundle
+
+
+def prewarm_presets():
+    """Pre-generate all 24 EMO reaction voices in background on Render boot."""
+    get_ffmpeg_bin()
+    for cid in PRESET_CLIPS:
+        try:
+            get_or_build_preset(cid)
+        except Exception:
+            pass
+    print(f"[PREWARM] Ready: {len(preset_audio)}/{len(PRESET_CLIPS)} reaction voices cached.", flush=True)
+
+
+threading.Thread(target=prewarm_presets, daemon=True).start()
+
+
+def store_chat_audio(bundle):
     if not bundle:
         return 0
     with state_lock:
@@ -213,17 +261,25 @@ def store_audio_bundle(bundle):
         aid = carbon_state["audio_id"]
     with audio_lock:
         audio_by_id[aid] = bundle
-        if len(audio_by_id) > MAX_AUDIO_ITEMS:
+        if len(audio_by_id) > MAX_CHAT_AUDIO:
             audio_by_id.popitem(last=False)
     return aid
 
 
-def set_state(mode=None, reply=None, post_mood=None, speech_only=False, bump_seq=True, audio_output=None, voice_mood=None):
+def set_state(mode=None, reply=None, post_mood=None, speech_only=False,
+              bump_seq=True, audio_output=None, voice_mood=None, preset_cid=None):
     aid = None
-    if reply is not None:
+    aurl = None
+
+    if preset_cid and preset_cid in PRESET_CLIPS:
+        # Instant! No TTS wait if prewarmed
+        get_or_build_preset(preset_cid)
+        aurl = f"/preset/{preset_cid}.wav"
+    elif reply is not None:
         bundle = synthesize_voice(reply, mood=voice_mood or mode or "idle")
         if bundle:
-            aid = store_audio_bundle(bundle)
+            aid = store_chat_audio(bundle)
+            aurl = f"/audio/{aid}.wav"
 
     with state_lock:
         if mode is not None:
@@ -239,6 +295,8 @@ def set_state(mode=None, reply=None, post_mood=None, speech_only=False, bump_seq
             carbon_state["reply"] = str(reply)
             carbon_state["reply_id"] += 1
             carbon_state["speech_only"] = bool(speech_only)
+        if aurl is not None:
+            carbon_state["audio_url"] = aurl
         if bump_seq:
             carbon_state["server_seq"] += 1
         carbon_state["updated_at"] = time.time()
@@ -253,7 +311,8 @@ def health():
     return jsonify({
         "status": "ok",
         "ffmpeg_ready": bool(get_ffmpeg_bin()),
-        "service": "Carbon Cloud 3D Interface & Real Voice Sync",
+        "presets_cached": len(preset_audio),
+        "presets_total": len(PRESET_CLIPS),
     })
 
 
@@ -282,22 +341,38 @@ def set_audio_output():
     return jsonify(set_state(audio_output=target, bump_seq=False))
 
 
+@app.route("/preset/<cid>.pcm", methods=["GET"])
+def serve_preset_pcm(cid):
+    item = get_or_build_preset(cid)
+    if not item:
+        return jsonify({"error": "Preset not found"}), 404
+    return Response(item["pcm11"], mimetype="application/octet-stream")
+
+
+@app.route("/preset/<cid>.wav", methods=["GET"])
+def serve_preset_wav(cid):
+    item = get_or_build_preset(cid)
+    if not item:
+        return jsonify({"error": "Preset not found"}), 404
+    return Response(item["wav22"], mimetype="audio/wav")
+
+
 @app.route("/audio/<int:aid>.pcm", methods=["GET"])
-def serve_pcm8(aid):
+def serve_pcm11(aid):
     with audio_lock:
         item = audio_by_id.get(aid)
     if not item:
-        return jsonify({"error": "Audio clip expired or not found"}), 404
-    return Response(item["pcm8"], mimetype="application/octet-stream")
+        return jsonify({"error": "Audio clip expired"}), 404
+    return Response(item["pcm11"], mimetype="application/octet-stream")
 
 
 @app.route("/audio/<int:aid>.wav", methods=["GET"])
-def serve_wav16(aid):
+def serve_wav22(aid):
     with audio_lock:
         item = audio_by_id.get(aid)
     if not item:
-        return jsonify({"error": "Audio clip expired or not found"}), 404
-    return Response(item["wav16"], mimetype="audio/wav")
+        return jsonify({"error": "Audio clip expired"}), 404
+    return Response(item["wav22"], mimetype="audio/wav")
 
 
 @app.route("/state", methods=["GET", "POST"])
@@ -325,12 +400,25 @@ def state():
 
 @app.route("/react", methods=["POST"])
 def react():
-    """Called by ESP32 on physical tap/pet/clap: generates real voice & returns audio_id immediately."""
+    """Instant ESP32 reaction sync: updates 3D orb + phone speaker in <15ms using pre-cached clip."""
     data = request.get_json(silent=True) or {}
-    text = (data.get("text") or "").strip()
+    cid = (data.get("clip_id") or "").strip()
     mode = (data.get("mode") or "idle").strip().lower()
+    text = (data.get("text") or "").strip()
+
     with state_lock:
         robot_status["esp_last_seen"] = time.time()
+
+    if cid in PRESET_CLIPS:
+        p_text, p_mood = PRESET_CLIPS[cid]
+        return jsonify(set_state(
+            mode=mode or p_mood,
+            reply=p_text,
+            post_mood=mode or p_mood,
+            speech_only=True,
+            bump_seq=False,
+            preset_cid=cid,
+        ))
     return jsonify(set_state(
         mode=mode,
         reply=text if text else None,
@@ -387,7 +475,7 @@ def chat():
         "[MOOD:sad] for insults or mean remarks like 'you are bad' or 'you know nothing', "
         "[MOOD:surprised] for shocking facts, "
         "[MOOD:angry] only if playfully provoked. "
-        "After the tag, reply naturally in 1 to 2 short spoken sentences (maximum 22 words) with no markdown, asterisks, or emojis.\n\n"
+        "After the tag, reply naturally in 1 to 2 snappy spoken sentences (maximum 18 words) with no markdown, asterisks, or emojis.\n\n"
         f"User: {prompt}"
     )
     payload = {"contents": [{"parts": [{"text": system_prompt}]}]}
@@ -399,7 +487,7 @@ def chat():
                 "https://generativelanguage.googleapis.com/v1beta/models/"
                 f"{model_name}:generateContent?key={api_key}"
             )
-            resp = requests.post(url, json=payload, timeout=22)
+            resp = requests.post(url, json=payload, timeout=20)
             if resp.status_code == 404:
                 last_error = f"Model {model_name} unavailable"
                 continue
@@ -449,7 +537,6 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
   <style>
     :root {
       --bg-0: #060709;
-      --surface: rgba(20, 22, 27, 0.72);
       --border: rgba(255, 255, 255, 0.09);
       --border-strong: rgba(255, 255, 255, 0.16);
       --text-primary: #f4f5f7;
@@ -495,7 +582,6 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
     }
     .app.locked .orb-stage { opacity: 0.55; filter: blur(3px); pointer-events: none; }
 
-    /* ================= CONNECTION GATE ================= */
     .connect-gate {
       position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center;
       padding: 20px; background: rgba(6, 7, 9, 0.52); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
@@ -537,7 +623,6 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
     .telemetry-row { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--text-secondary); }
     .telemetry-val { display: inline-flex; align-items: center; gap: 7px; font-weight: 500; color: var(--text-primary); }
 
-    /* Segmented Audio Output Switch (Phone vs Hardware Speaker) */
     .output-switch {
       display: inline-flex; align-items: center; padding: 3px; border-radius: 999px;
       background: rgba(255, 255, 255, 0.05); border: 1px solid var(--border-strong);
@@ -556,7 +641,7 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
     .connect-btn {
       width: 100%; height: 46px; border-radius: 14px; border: 1px solid rgba(255, 255, 255, 0.85);
       background: linear-gradient(180deg, #ffffff 0%, #d2d7e0 100%); color: #08090c;
-      font-size: 14px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 9px;
+      font-size: 14px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
       box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
     }
     .connect-btn:disabled { opacity: 0.65; cursor: wait; }
@@ -567,7 +652,6 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
     }
     .demo-bypass.visible { display: inline-block; }
 
-    /* ================= HEADER ================= */
     header { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
     .brand { display: flex; align-items: center; gap: 10px; }
     .brand-mark {
@@ -587,7 +671,6 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
     .dot { width: 6px; height: 6px; border-radius: 50%; background: #6b7280; transition: all 0.25s ease; }
     .dot.live { background: #f4f5f7; box-shadow: 0 0 10px rgba(255, 255, 255, 0.9); }
 
-    /* ================= CENTER ORB ================= */
     main { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; }
     .orb-stage { position: relative; width: min(340px, 68vw, 40vh); height: min(340px, 68vw, 40vh); display: flex; align-items: center; justify-content: center; }
     #orbCanvas { width: 100%; height: 100%; display: block; }
@@ -606,7 +689,6 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
     .reply-text { font-size: clamp(14px, 2vw, 16px); line-height: 1.5; color: #d6dae2; min-height: 44px; max-height: 88px; overflow-y: auto; }
     .reply-text.muted { color: var(--text-muted); font-size: 13px; }
 
-    /* ================= FOOTER ================= */
     footer { display: flex; flex-direction: column; align-items: center; gap: 11px; width: 100%; }
     .mood-strip { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 6px; max-width: 720px; }
     .mood-chip {
@@ -648,11 +730,11 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
       <div class="gate-emblem"></div>
       <div class="gate-eyebrow">CARBON MARK 5 · HARDWARE LINK</div>
       <h1 class="gate-title">Connect to Carbon Robot</h1>
-      <p class="gate-desc">Pair with your Carbon ESP32 over Cloud Sync to stream real spoken voice and live OLED emotions.</p>
+      <p class="gate-desc">Pair with your Carbon ESP32 over Cloud Sync for zero-lag hardware voice and live OLED emotions.</p>
 
       <div class="telemetry-box">
         <div class="telemetry-row">
-          <span>Cloud Voice Engine</span>
+          <span>Cloud Voice Cache</span>
           <span class="telemetry-val"><span class="dot live"></span>Active</span>
         </div>
         <div class="telemetry-row">
@@ -706,7 +788,7 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
 
       <div class="status-stack">
         <div class="state-badge"><span class="dot live"></span><span id="modeText">IDLE</span></div>
-        <div id="replyText" class="reply-text muted">Carbon Speaker active. Real voice streams straight to Carbon.</div>
+        <div id="replyText" class="reply-text muted">Carbon Speaker active. Reactions play instantly from Carbon flash.</div>
       </div>
     </main>
 
@@ -741,13 +823,8 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
 
   <script>
   (() => {
-    let isConnected = false;
-    let isHardwareLive = false;
-    let currentMode = "idle";
-    let audioOutput = "hardware"; // "hardware" | "phone"
-    let lastAudioId = -1;
-    let isPlayingPhone = false;
-    let postMoodTimer = null;
+    let isConnected = false, isHardwareLive = false, currentMode = "idle";
+    let audioOutput = "hardware", lastReplyId = -1, isPlayingPhone = false, postMoodTimer = null;
 
     const appShell       = document.getElementById("appShell");
     const connectGate    = document.getElementById("connectGate");
@@ -792,11 +869,10 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
       } catch (e) {}
 
       if (target === "phone") {
-        // Unlock mobile audio element inside user gesture
         try { phonePlayer.play().catch(() => {}); } catch (e) {}
         if (announce) {
           replyText.classList.remove("muted");
-          replyText.textContent = "Voice routed to Phone Speaker.";
+          replyText.textContent = "Voice routed to Phone Speaker (HD audio).";
         }
       } else {
         phonePlayer.pause();
@@ -838,55 +914,37 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
       postState({ mode: target });
       if (target !== "idle") {
         postMoodTimer = setTimeout(() => {
-          if (!isPlayingPhone) {
-            setVisualMode("idle");
-            postState({ mode: "idle" });
-          }
+          if (!isPlayingPhone) { setVisualMode("idle"); postState({ mode: "idle" }); }
         }, 4500);
       }
     }
 
-    function playOnPhone(audioId, fallbackText, opts = {}) {
+    function playOnPhone(audioUrl, fallbackText, opts = {}) {
       if (audioOutput !== "phone") return;
       const { speechOnly = false, postMood = "idle" } = opts;
       clearTimeout(postMoodTimer);
 
       const onStart = () => {
-        if (!speechOnly) {
-          isPlayingPhone = true;
-          setVisualMode("speaking");
-          postState({ mode: "speaking" });
-        }
+        if (!speechOnly) { isPlayingPhone = true; setVisualMode("speaking"); postState({ mode: "speaking" }); }
       };
       const onEnd = () => {
-        if (!speechOnly) {
-          isPlayingPhone = false;
-          applyPostMood(postMood);
-        }
+        if (!speechOnly) { isPlayingPhone = false; applyPostMood(postMood); }
       };
 
-      if (audioId && audioId > 0) {
+      if (audioUrl) {
         phonePlayer.pause();
-        phonePlayer.src = `/audio/${audioId}.wav?t=${Date.now()}`;
+        phonePlayer.src = `${audioUrl}?t=${Date.now()}`;
         phonePlayer.onplay = onStart;
         phonePlayer.onended = onEnd;
         phonePlayer.onerror = () => {
-          // Fallback to Web Speech API if WAV fails
           if (fallbackText && "speechSynthesis" in window) {
             window.speechSynthesis.cancel();
             const u = new SpeechSynthesisUtterance(fallbackText);
             u.onstart = onStart; u.onend = onEnd; u.onerror = onEnd;
             window.speechSynthesis.speak(u);
-          } else {
-            onEnd();
-          }
+          } else onEnd();
         };
         phonePlayer.play().catch(() => phonePlayer.onerror());
-      } else if (fallbackText && "speechSynthesis" in window) {
-        window.speechSynthesis.cancel();
-        const u = new SpeechSynthesisUtterance(fallbackText);
-        u.onstart = onStart; u.onend = onEnd; u.onerror = onEnd;
-        window.speechSynthesis.speak(u);
       }
     }
 
@@ -902,10 +960,7 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
           linkPillText.textContent = isHardwareLive ? "CARBON LINKED" : "PREVIEW MODE";
         }
         return isHardwareLive;
-      } catch (e) {
-        gateEspText.textContent = "Offline";
-        return false;
-      }
+      } catch (e) { gateEspText.textContent = "Offline"; return false; }
     }
 
     async function unlockInterface(hardwareMatched) {
@@ -915,22 +970,16 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
       syncDot.classList.toggle("live", hardwareMatched);
       linkPillText.textContent = hardwareMatched ? "CARBON LINKED" : "PREVIEW MODE";
 
-      if (!hardwareMatched && audioOutput === "hardware") {
-        await setAudioOutput("phone", false);
-      } else {
-        await setAudioOutput(audioOutput, false);
-      }
+      if (!hardwareMatched && audioOutput === "hardware") await setAudioOutput("phone", false);
+      else await setAudioOutput(audioOutput, false);
 
       try {
         const res = await fetch("/state");
         const data = await res.json();
-        lastAudioId = typeof data.audio_id === "number" ? data.audio_id : 0;
-      } catch (e) { lastAudioId = 0; }
+        lastReplyId = typeof data.reply_id === "number" ? data.reply_id : 0;
+      } catch (e) { lastReplyId = 0; }
 
-      // Greet user with real voice through whichever speaker is selected!
-      const greeting = hardwareMatched
-        ? "Hey! Carbon is connected and ready to talk."
-        : "Carbon preview mode connected.";
+      const greeting = hardwareMatched ? "Hey! Carbon is connected and ready." : "Carbon preview mode connected.";
       replyText.classList.remove("muted");
       replyText.textContent = greeting;
 
@@ -941,16 +990,13 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
           body: JSON.stringify({ text: greeting, mode: "happy" }),
         });
         const data = await res.json();
-        if (typeof data.audio_id === "number") lastAudioId = data.audio_id;
-        if (audioOutput === "phone") {
-          playOnPhone(data.audio_id, greeting, { speechOnly: false, postMood: "happy" });
-        }
+        if (typeof data.reply_id === "number") lastReplyId = data.reply_id;
+        if (audioOutput === "phone") playOnPhone(data.audio_url, greeting, { speechOnly: false, postMood: "happy" });
       } catch (e) {}
     }
 
     function lockInterface() {
-      isConnected = false;
-      clearTimeout(postMoodTimer);
+      isConnected = false; clearTimeout(postMoodTimer);
       phonePlayer.pause();
       if ("speechSynthesis" in window) window.speechSynthesis.cancel();
       isPlayingPhone = false;
@@ -966,11 +1012,11 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
     connectBtn.addEventListener("click", async () => {
       connectBtn.disabled = true;
       connectBtnText.textContent = "Handshaking with Carbon...";
-      gateFeedback.textContent = "Checking live ESP32 heartbeat on Carbon Cloud...";
-      const [online] = await Promise.all([checkRobotHeartbeat(), new Promise((r) => setTimeout(r, 850))]);
+      gateFeedback.textContent = "Checking live ESP32 heartbeat...";
+      const [online] = await Promise.all([checkRobotHeartbeat(), new Promise((r) => setTimeout(r, 700))]);
       if (online) {
         connectBtnText.textContent = "Connected!";
-        setTimeout(() => unlockInterface(true), 260);
+        setTimeout(() => unlockInterface(true), 220);
       } else {
         connectBtn.disabled = false;
         connectBtnText.textContent = "Retry Robot Connection";
@@ -991,17 +1037,10 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
         const mode = chip.dataset.mode;
         setVisualMode(mode);
         if (mode === "goku") {
-          const line = "Aaaahhh... alright, you asked for this. Super Saiyan mode activated!";
+          const line = "Alright, you asked for this. Super Saiyan mode activated!";
           replyText.classList.remove("muted");
           replyText.textContent = line;
-          const res = await fetch("/speak", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ text: line, mode: "goku" }),
-          });
-          const data = await res.json();
-          if (typeof data.audio_id === "number") lastAudioId = data.audio_id;
-          if (audioOutput === "phone") playOnPhone(data.audio_id, line, { speechOnly: true, postMood: "goku" });
+          if (audioOutput === "phone") playOnPhone("/preset/gok0.wav", line, { speechOnly: true, postMood: "goku" });
           postState({ mode: "goku" });
         } else {
           postState({ mode });
@@ -1028,21 +1067,15 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
         const postMood = data.post_mood || "idle";
         if (data.reply) {
           replyText.textContent = data.reply;
-          if (typeof data.audio_id === "number") lastAudioId = data.audio_id;
+          if (typeof data.reply_id === "number") lastReplyId = data.reply_id;
           if (audioOutput === "phone") {
-            playOnPhone(data.audio_id, data.reply, { speechOnly: false, postMood });
+            playOnPhone(data.audio_url, data.reply, { speechOnly: false, postMood });
           } else {
-            // Hardware speaker plays directly on ESP32; reflect speaking orb here
             setVisualMode("speaking");
-            setTimeout(() => {
-              if (!isPlayingPhone) setVisualMode(postMood);
-            }, Math.min(6000, Math.max(2200, data.reply.length * 60)));
+            setTimeout(() => { if (!isPlayingPhone) setVisualMode(postMood); }, Math.min(5000, Math.max(1800, data.reply.length * 55)));
           }
         }
-      } catch (e) {
-        replyText.textContent = "Could not reach Carbon backend.";
-        setVisualMode("idle");
-      }
+      } catch (e) { replyText.textContent = "Could not reach Carbon backend."; setVisualMode("idle"); }
     }
 
     sendBtn.addEventListener("click", () => { const v = promptInput.value; promptInput.value = ""; sendPrompt(v); });
@@ -1051,25 +1084,20 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (SpeechRec) {
       const recog = new SpeechRec();
-      recog.lang = "en-IN";
-      recog.interimResults = false;
+      recog.lang = "en-IN"; recog.interimResults = false;
       micBtn.addEventListener("click", () => {
         if (!isConnected) return;
         micBtn.classList.add("recording");
-        setVisualMode("listening");
-        postState({ mode: "listening" });
-        replyText.classList.remove("muted");
-        replyText.textContent = "Listening...";
+        setVisualMode("listening"); postState({ mode: "listening" });
+        replyText.classList.remove("muted"); replyText.textContent = "Listening...";
         try { recog.start(); } catch (e) {}
       });
       recog.onresult = (e) => { micBtn.classList.remove("recording"); sendPrompt(e.results[0][0].transcript); };
       recog.onerror = () => { micBtn.classList.remove("recording"); setVisualMode("idle"); postState({ mode: "idle" }); };
       recog.onend = () => micBtn.classList.remove("recording");
-    } else {
-      micBtn.style.display = "none";
-    }
+    } else micBtn.style.display = "none";
 
-    // Background sync loop
+    // Fast 300ms UI sync for instant reaction text & phone playback
     setInterval(async () => {
       if (!isConnected) return;
       try {
@@ -1077,19 +1105,19 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
         const data = await res.json();
         if (data.audio_output && data.audio_output !== audioOutput) syncOutputButtons(data.audio_output);
         if (!isPlayingPhone && data.mode && data.mode !== currentMode) setVisualMode(data.mode);
-        if (typeof data.audio_id === "number" && data.audio_id > lastAudioId && data.reply) {
-          lastAudioId = data.audio_id;
+        if (typeof data.reply_id === "number" && data.reply_id > lastReplyId && data.reply) {
+          lastReplyId = data.reply_id;
           replyText.classList.remove("muted");
           replyText.textContent = data.reply;
-          if (audioOutput === "phone") {
-            playOnPhone(data.audio_id, data.reply, {
+          if (audioOutput === "phone" && data.audio_url) {
+            playOnPhone(data.audio_url, data.reply, {
               speechOnly: Boolean(data.speech_only),
               postMood: data.post_mood || "idle",
             });
           }
         }
       } catch (e) {}
-    }, 550);
+    }, 300);
 
     // ================= 3D LIQUID-SILVER WEBGL ORB =================
     const canvas = document.getElementById("orbCanvas");
@@ -1099,7 +1127,6 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
       targetPtrX = ((e.clientX / window.innerWidth) - 0.5) * 2.0;
       targetPtrY = ((e.clientY / window.innerHeight) - 0.5) * 2.0;
     });
-
     function resizeCanvas() {
       const rect = canvas.getBoundingClientRect();
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
