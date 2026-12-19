@@ -13,6 +13,9 @@ carbon_state = {
     "reply_id": 0,
     "updated_at": time.time(),
 }
+robot_status = {
+    "esp_last_seen": 0.0,
+}
 
 
 def set_state(mode=None, reply=None):
@@ -31,7 +34,23 @@ def health():
     return jsonify({
         "status": "ok",
         "service": "Carbon Cloud 3D Interface & ESP32 Sync",
-        "endpoints": ["/", "/speaker", "/health", "/state", "/speak", "/chat"],
+        "endpoints": ["/", "/speaker", "/health", "/robot/status", "/state", "/speak", "/chat"],
+    })
+
+
+@app.route("/robot/status", methods=["GET"])
+def get_robot_status():
+    """Reports whether the Carbon ESP32 has polled /state recently."""
+    now = time.time()
+    with state_lock:
+        last_seen = robot_status["esp_last_seen"]
+        mode = carbon_state["mode"]
+    age = (now - last_seen) if last_seen > 0 else None
+    online = (age is not None and age <= 12.0)
+    return jsonify({
+        "online": online,
+        "last_seen_sec": round(age, 1) if age is not None else None,
+        "mode": mode,
     })
 
 
@@ -42,6 +61,14 @@ def state():
         mode = data.get("mode")
         reply = data.get("reply")
         return jsonify(set_state(mode=mode, reply=reply))
+
+    # Automatically detect ESP32 HTTPClient polling to mark Carbon Robot ONLINE
+    ua = (request.headers.get("User-Agent") or "").lower()
+    src = (request.args.get("device") or request.headers.get("X-Device") or "").lower()
+    if "esp32" in ua or src == "esp32":
+        with state_lock:
+            robot_status["esp_last_seen"] = time.time()
+
     with state_lock:
         return jsonify(dict(carbon_state))
 
@@ -71,35 +98,48 @@ def chat():
         fallback = f"I heard {prompt}. Add GEMINI_API_KEY in Render environment variables to enable full AI responses."
         return jsonify(set_state(mode="speaking", reply=fallback))
 
-    try:
-        url = (
-            "https://generativelanguage.googleapis.com/v1beta/models/"
-            f"gemini-2.5-flash:generateContent?key={api_key}"
-        )
-        system_prompt = (
-            "You are Carbon, a sharp, warm, futuristic AI desktop companion. "
-            "Reply clearly in 1 to 3 short spoken sentences with no markdown, asterisks, or bullet points.\n\n"
-            f"User: {prompt}"
-        )
-        payload = {"contents": [{"parts": [{"text": system_prompt}]}]}
-        resp = requests.post(url, json=payload, timeout=22)
-        resp.raise_for_status()
-        body = resp.json()
-        reply_text = (
-            body.get("candidates", [{}])[0]
-            .get("content", {})
-            .get("parts", [{}])[0]
-            .get("text", "")
-            .strip()
-        )
-        if not reply_text:
-            reply_text = "I received your message, but did not get a text reply."
-        return jsonify(set_state(mode="speaking", reply=reply_text))
-    except Exception as exc:
-        err_reply = "I ran into a brief network issue reaching the AI server."
-        updated = set_state(mode="speaking", reply=err_reply)
-        updated["detail"] = str(exc)
-        return jsonify(updated), 502
+    primary_model = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+    candidate_models = [primary_model]
+    if primary_model != "gemini-3.6-flash":
+        candidate_models.append("gemini-3.6-flash")
+
+    system_prompt = (
+        "You are Carbon, a sharp, warm, futuristic AI desktop companion. "
+        "Reply clearly in 1 to 3 short spoken sentences with no markdown, asterisks, or bullet points.\n\n"
+        f"User: {prompt}"
+    )
+    payload = {"contents": [{"parts": [{"text": system_prompt}]}]}
+
+    last_error = ""
+    for model_name in candidate_models:
+        try:
+            url = (
+                "https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{model_name}:generateContent?key={api_key}"
+            )
+            resp = requests.post(url, json=payload, timeout=22)
+            if resp.status_code == 404:
+                last_error = f"Model {model_name} unavailable"
+                continue
+            resp.raise_for_status()
+            body = resp.json()
+            reply_text = (
+                body.get("candidates", [{}])[0]
+                .get("content", {})
+                .get("parts", [{}])[0]
+                .get("text", "")
+                .strip()
+            )
+            if not reply_text:
+                reply_text = "I received your message, but did not get a text reply."
+            return jsonify(set_state(mode="speaking", reply=reply_text))
+        except Exception as exc:
+            last_error = str(exc)
+
+    err_reply = "I ran into a brief network issue reaching the AI server."
+    updated = set_state(mode="speaking", reply=err_reply)
+    updated["detail"] = last_error
+    return jsonify(updated), 502
 
 
 CARBON_UI_HTML = r"""<!DOCTYPE html>
@@ -120,7 +160,6 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
       --text-secondary: #98a0ad;
       --text-muted: #5d6470;
       --silver: #d4d8e0;
-      --accent-on: #e5e7eb;
     }
 
     * {
@@ -140,7 +179,7 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
       -webkit-font-smoothing: antialiased;
     }
 
-    /* Subtle Linear/Stripe ambient studio backdrop + architectural grid */
+    /* Ambient monochrome studio backdrop + Linear/Stripe grid */
     .backdrop {
       position: fixed;
       inset: 0;
@@ -176,14 +215,218 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
       flex-direction: column;
       justify-content: space-between;
       padding: 18px 22px 22px;
+      transition: filter 0.45s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.45s ease;
     }
 
-    /* Header Bar */
+    /* Locked state before connecting to Carbon Robot */
+    .app.locked header,
+    .app.locked footer,
+    .app.locked .status-stack {
+      opacity: 0.14;
+      filter: blur(10px);
+      pointer-events: none;
+      user-select: none;
+    }
+
+    .app.locked .orb-stage {
+      opacity: 0.55;
+      filter: blur(3px);
+      pointer-events: none;
+    }
+
+    /* ================= CONNECT TO CARBON ROBOT GATE ================= */
+    .connect-gate {
+      position: fixed;
+      inset: 0;
+      z-index: 50;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      background: rgba(6, 7, 9, 0.52);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      transition: opacity 0.4s ease, visibility 0.4s ease;
+    }
+
+    .connect-gate.hidden {
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+    }
+
+    .gate-card {
+      width: 100%;
+      max-width: 410px;
+      padding: 30px 26px 24px;
+      border-radius: 24px;
+      background: linear-gradient(180deg, rgba(24, 26, 33, 0.90) 0%, rgba(12, 14, 19, 0.94) 100%);
+      border: 1px solid rgba(255, 255, 255, 0.13);
+      box-shadow: 0 32px 80px rgba(0, 0, 0, 0.78), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 16px;
+    }
+
+    .gate-emblem {
+      width: 54px;
+      height: 54px;
+      border-radius: 50%;
+      background: radial-gradient(circle at 32% 28%, #ffffff 0%, #c6ccd8 30%, #3a3f4b 72%, #0e1015 100%);
+      box-shadow: 0 0 0 1px rgba(255,255,255,0.22), 0 12px 32px rgba(0,0,0,0.7), 0 0 36px rgba(220,226,238,0.16);
+      position: relative;
+    }
+
+    .gate-emblem::after {
+      content: "";
+      position: absolute;
+      inset: -7px;
+      border-radius: 50%;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      animation: ringPulse 2.8s ease-out infinite;
+    }
+
+    @keyframes ringPulse {
+      0% { transform: scale(0.96); opacity: 0.75; }
+      100% { transform: scale(1.24); opacity: 0; }
+    }
+
+    .gate-eyebrow {
+      font-size: 10.5px;
+      font-weight: 600;
+      letter-spacing: 0.22em;
+      text-transform: uppercase;
+      color: var(--text-secondary);
+      padding: 4px 11px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid var(--border);
+    }
+
+    .gate-title {
+      font-size: 22px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      color: #ffffff;
+      line-height: 1.2;
+    }
+
+    .gate-desc {
+      font-size: 13.5px;
+      line-height: 1.5;
+      color: var(--text-secondary);
+      max-width: 320px;
+    }
+
+    .telemetry-box {
+      width: 100%;
+      padding: 12px 14px;
+      border-radius: 14px;
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      text-align: left;
+    }
+
+    .telemetry-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+
+    .telemetry-val {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-weight: 500;
+      color: var(--text-primary);
+    }
+
+    .gate-audio-opt {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 14px;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.025);
+      border: 1px solid var(--border);
+      font-size: 12.5px;
+      color: var(--silver);
+      cursor: pointer;
+    }
+
+    .gate-audio-opt input {
+      accent-color: #e5e7eb;
+      width: 15px;
+      height: 15px;
+      cursor: pointer;
+    }
+
+    .connect-btn {
+      width: 100%;
+      height: 46px;
+      border-radius: 14px;
+      border: 1px solid rgba(255, 255, 255, 0.85);
+      background: linear-gradient(180deg, #ffffff 0%, #d2d7e0 100%);
+      color: #08090c;
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 9px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45), 0 0 24px rgba(255, 255, 255, 0.14);
+      transition: transform 0.12s ease, opacity 0.2s ease;
+    }
+
+    .connect-btn:hover { opacity: 0.94; }
+    .connect-btn:active { transform: scale(0.985); }
+    .connect-btn:disabled { opacity: 0.65; cursor: wait; }
+
+    .gate-feedback {
+      font-size: 12px;
+      min-height: 18px;
+      color: var(--text-secondary);
+      line-height: 1.45;
+    }
+
+    .demo-bypass {
+      background: transparent;
+      border: none;
+      color: var(--text-muted);
+      font-size: 12px;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+      cursor: pointer;
+      padding: 4px 8px;
+      display: none;
+      transition: color 0.18s ease;
+    }
+
+    .demo-bypass.visible {
+      display: inline-block;
+    }
+
+    .demo-bypass:hover {
+      color: var(--silver);
+    }
+
+    /* ================= HEADER BAR ================= */
     header {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 12px;
+      transition: opacity 0.4s ease, filter 0.4s ease;
     }
 
     .brand {
@@ -231,21 +474,28 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
       gap: 7px;
       padding: 7px 12px;
       border-radius: 999px;
-      background: rgba(255, 255, 255, 0.03);
+      background: rgba(255, 255, 255, 0.035);
       border: 1px solid var(--border);
       font-size: 11.5px;
       font-weight: 500;
       color: var(--text-secondary);
       backdrop-filter: blur(14px);
       -webkit-backdrop-filter: blur(14px);
+      cursor: pointer;
+      transition: all 0.2s ease;
+    }
+
+    .esp-pill:hover {
+      background: rgba(255, 255, 255, 0.08);
+      color: var(--text-primary);
+      border-color: var(--border-strong);
     }
 
     .dot {
       width: 6px;
       height: 6px;
       border-radius: 50%;
-      background: #9ca3af;
-      box-shadow: 0 0 8px rgba(255, 255, 255, 0.45);
+      background: #6b7280;
       transition: background 0.25s ease, box-shadow 0.25s ease;
     }
 
@@ -254,7 +504,7 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
       box-shadow: 0 0 10px rgba(255, 255, 255, 0.9);
     }
 
-    /* Speaker Toggle Pill (Apple/Linear Tactile Switch) */
+    /* Speaker Toggle Pill */
     .speaker-btn {
       display: inline-flex;
       align-items: center;
@@ -322,7 +572,7 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
       background: #0b0c10;
     }
 
-    /* Center 3D Orb Stage */
+    /* ================= CENTER 3D ORB STAGE ================= */
     main {
       flex: 1;
       min-height: 0;
@@ -341,6 +591,7 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
       display: flex;
       align-items: center;
       justify-content: center;
+      transition: opacity 0.45s ease, filter 0.45s ease;
     }
 
     #orbCanvas {
@@ -354,7 +605,6 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
       cursor: grabbing;
     }
 
-    /* Realistic suspended floor contact shadow */
     .orb-shadow {
       position: absolute;
       bottom: 4%;
@@ -381,6 +631,7 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
       max-width: 620px;
       width: 100%;
       padding: 0 8px;
+      transition: opacity 0.4s ease, filter 0.4s ease;
     }
 
     .state-badge {
@@ -415,13 +666,14 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
       font-size: 13.5px;
     }
 
-    /* Bottom Dock: OLED Mood Strip + Glass Command Bar */
+    /* ================= BOTTOM DOCK ================= */
     footer {
       display: flex;
       flex-direction: column;
       align-items: center;
       gap: 12px;
       width: 100%;
+      transition: opacity 0.4s ease, filter 0.4s ease;
     }
 
     .mood-strip {
@@ -539,9 +791,9 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
 
     @media (max-width: 540px) {
       .app { padding: 14px 14px 18px; }
-      .esp-pill { display: none; }
       .brand-sub { display: none; }
       .mood-chip { font-size: 11px; padding: 4px 9px; }
+      .gate-card { padding: 26px 20px 20px; }
     }
   </style>
 </head>
@@ -549,7 +801,53 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
   <div class="backdrop"></div>
   <div class="grid-overlay"></div>
 
-  <div class="app">
+  <!-- ================= ENTRY CONNECTION GATE ================= -->
+  <div id="connectGate" class="connect-gate" role="dialog" aria-modal="true" aria-labelledby="gateTitle">
+    <div class="gate-card">
+      <div class="gate-emblem"></div>
+      <div class="gate-eyebrow">CARBON MARK 5 · HARDWARE LINK</div>
+      <h1 id="gateTitle" class="gate-title">Connect to Carbon Robot</h1>
+      <p class="gate-desc">
+        Pair with your Carbon ESP32 unit over Cloud Sync to unlock the neural AI interface and live OLED expressions.
+      </p>
+
+      <div class="telemetry-box">
+        <div class="telemetry-row">
+          <span>Cloud Relay</span>
+          <span class="telemetry-val"><span class="dot live"></span>Render Active</span>
+        </div>
+        <div class="telemetry-row">
+          <span>Carbon ESP32</span>
+          <span class="telemetry-val">
+            <span id="gateEspDot" class="dot"></span>
+            <span id="gateEspText">Scanning...</span>
+          </span>
+        </div>
+      </div>
+
+      <label class="gate-audio-opt">
+        <span>Enable Phone Speaker on Connect</span>
+        <input id="gateSpeakerCheck" type="checkbox" checked />
+      </label>
+
+      <button id="connectBtn" class="connect-btn" type="button">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M5 12.55a11 11 0 0 1 14.08 0"></path>
+          <path d="M8.53 16.11a6 6 0 0 1 6.95 0"></path>
+          <line x1="12" y1="20" x2="12.01" y2="20"></line>
+        </svg>
+        <span id="connectBtnText">Connect to Carbon Robot</span>
+      </button>
+
+      <div id="gateFeedback" class="gate-feedback">Power on Carbon Robot to establish a live hardware link.</div>
+      <button id="demoBypassBtn" class="demo-bypass" type="button">
+        Continue in Preview Mode (without ESP32)
+      </button>
+    </div>
+  </div>
+
+  <!-- ================= MAIN AI INTERFACE (LOCKED UNTIL CONNECTED) ================= -->
+  <div id="appShell" class="app locked">
     <header>
       <div class="brand">
         <div class="brand-mark"></div>
@@ -560,10 +858,10 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
       </div>
 
       <div class="header-controls">
-        <div class="esp-pill">
+        <button id="linkPill" class="esp-pill" type="button" title="Click to disconnect and return to lock screen">
           <span id="syncDot" class="dot live"></span>
-          <span>ESP32 SYNC</span>
-        </div>
+          <span id="linkPillText">CARBON LINKED</span>
+        </button>
 
         <button id="speakerToggle" class="speaker-btn" type="button" aria-pressed="false">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -589,7 +887,7 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
           <span id="modeText">IDLE</span>
         </div>
         <div id="replyText" class="reply-text muted">
-          Toggle Speaker On to route Carbon's voice through this device while syncing ESP32 eyes live.
+          Carbon Robot connected. Speak or type a command below.
         </div>
       </div>
     </main>
@@ -624,13 +922,28 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
   <script>
   (() => {
     // =========================================================================
-    // 1. STATE & PHONE SPEAKER ENGINE (SYNCED WITH /state AND ESP32 OLED)
+    // 1. CONNECTION GATE & HARDWARE HANDSHAKE
     // =========================================================================
+    let isConnected = false;
+    let isHardwareLive = false;
     let currentMode = "idle";
     let speakerOn = false;
     let lastReplyId = -1;
     let isSpeakingLocal = false;
 
+    const appShell         = document.getElementById("appShell");
+    const connectGate      = document.getElementById("connectGate");
+    const connectBtn       = document.getElementById("connectBtn");
+    const connectBtnText   = document.getElementById("connectBtnText");
+    const gateEspDot       = document.getElementById("gateEspDot");
+    const gateEspText      = document.getElementById("gateEspText");
+    const gateFeedback     = document.getElementById("gateFeedback");
+    const gateSpeakerCheck = document.getElementById("gateSpeakerCheck");
+    const demoBypassBtn    = document.getElementById("demoBypassBtn");
+
+    const linkPill      = document.getElementById("linkPill");
+    const linkPillText  = document.getElementById("linkPillText");
+    const syncDot       = document.getElementById("syncDot");
     const speakerToggle = document.getElementById("speakerToggle");
     const speakerLabel  = document.getElementById("speakerLabel");
     const spkWave1      = document.getElementById("spkWave1");
@@ -642,6 +955,129 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
     const micBtn        = document.getElementById("micBtn");
     const moodChips     = Array.from(document.querySelectorAll(".mood-chip"));
 
+    function setSpeakerUI(enabled) {
+      speakerOn = enabled;
+      speakerToggle.classList.toggle("active", speakerOn);
+      speakerToggle.setAttribute("aria-pressed", String(speakerOn));
+      speakerLabel.textContent = speakerOn ? "Speaker On" : "Speaker Off";
+      spkWave1.setAttribute("opacity", speakerOn ? "1" : "0.35");
+      spkWave2.setAttribute("opacity", speakerOn ? "1" : "0.2");
+    }
+
+    async function checkRobotHeartbeat() {
+      try {
+        const res = await fetch("/robot/status");
+        const data = await res.json();
+        isHardwareLive = Boolean(data.online);
+        gateEspDot.classList.toggle("live", isHardwareLive);
+        gateEspText.textContent = isHardwareLive ? "Online (ESP32 Ready)" : "Waiting for ESP32...";
+        if (isConnected) {
+          syncDot.classList.toggle("live", isHardwareLive);
+          linkPillText.textContent = isHardwareLive ? "CARBON LINKED" : "PREVIEW MODE";
+        }
+        return isHardwareLive;
+      } catch (e) {
+        gateEspText.textContent = "Offline";
+        return false;
+      }
+    }
+
+    async function unlockInterface(hardwareMatched) {
+      isConnected = true;
+      connectGate.classList.add("hidden");
+      appShell.classList.remove("locked");
+
+      syncDot.classList.toggle("live", hardwareMatched);
+      linkPillText.textContent = hardwareMatched ? "CARBON LINKED" : "PREVIEW MODE";
+
+      try {
+        const res = await fetch("/state");
+        const data = await res.json();
+        lastReplyId = typeof data.reply_id === "number" ? data.reply_id : 0;
+      } catch (e) {
+        lastReplyId = 0;
+      }
+
+      if (gateSpeakerCheck.checked) {
+        setSpeakerUI(true);
+        replyText.classList.remove("muted");
+        replyText.textContent = hardwareMatched
+          ? "Carbon Robot linked. OLED sync and phone speaker are active."
+          : "Connected in Preview Mode. Phone speaker is active.";
+        speakText(hardwareMatched ? "Carbon robot connected." : "Carbon preview mode connected.");
+      } else {
+        setSpeakerUI(false);
+        replyText.classList.remove("muted");
+        replyText.textContent = hardwareMatched
+          ? "Carbon Robot linked. Toggle Speaker On anytime to hear voice replies."
+          : "Connected in Preview Mode.";
+      }
+
+      // Brief happy greeting on the physical OLED when connected
+      if (hardwareMatched) {
+        postState({ mode: "happy" });
+        setVisualMode("happy");
+        setTimeout(() => {
+          if (!isSpeakingLocal) {
+            setVisualMode("idle");
+            postState({ mode: "idle" });
+          }
+        }, 2000);
+      }
+    }
+
+    function lockInterface() {
+      isConnected = false;
+      if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+      isSpeakingLocal = false;
+      setSpeakerUI(false);
+      appShell.classList.add("locked");
+      connectGate.classList.remove("hidden");
+      connectBtn.disabled = false;
+      connectBtnText.textContent = "Connect to Carbon Robot";
+      gateFeedback.textContent = "Disconnected. Tap Connect to pair with Carbon Robot again.";
+      demoBypassBtn.classList.remove("visible");
+      checkRobotHeartbeat();
+    }
+
+    connectBtn.addEventListener("click", async () => {
+      connectBtn.disabled = true;
+      connectBtnText.textContent = "Handshaking with Carbon...";
+      gateFeedback.textContent = "Checking live ESP32 heartbeat on Carbon Cloud...";
+
+      // Short visual handshake + live status check
+      const [online] = await Promise.all([
+        checkRobotHeartbeat(),
+        new Promise((r) => setTimeout(r, 950)),
+      ]);
+
+      if (online) {
+        connectBtnText.textContent = "Connected!";
+        gateFeedback.textContent = "Carbon Robot detected. Unlocking interface...";
+        setTimeout(() => unlockInterface(true), 320);
+      } else {
+        connectBtn.disabled = false;
+        connectBtnText.textContent = "Retry Robot Connection";
+        gateFeedback.textContent = "Carbon Robot ESP32 not detected on Wi-Fi yet. Power on Carbon and tap Retry.";
+        demoBypassBtn.classList.add("visible");
+      }
+    });
+
+    demoBypassBtn.addEventListener("click", () => {
+      unlockInterface(false);
+    });
+
+    linkPill.addEventListener("click", () => {
+      lockInterface();
+    });
+
+    // Poll robot status periodically on the lock screen (and to keep pill updated)
+    checkRobotHeartbeat();
+    setInterval(checkRobotHeartbeat, 2000);
+
+    // =========================================================================
+    // 2. AI INTERFACE, MOOD SYNC & PHONE SPEAKER ENGINE
+    // =========================================================================
     function setVisualMode(mode) {
       const m = (mode || "idle").toLowerCase();
       currentMode = m;
@@ -684,14 +1120,11 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
     }
 
     speakerToggle.addEventListener("click", async () => {
-      speakerOn = !speakerOn;
-      speakerToggle.classList.toggle("active", speakerOn);
-      speakerToggle.setAttribute("aria-pressed", String(speakerOn));
-      speakerLabel.textContent = speakerOn ? "Speaker On" : "Speaker Off";
-      spkWave1.setAttribute("opacity", speakerOn ? "1" : "0.35");
-      spkWave2.setAttribute("opacity", speakerOn ? "1" : "0.2");
+      if (!isConnected) return;
+      const next = !speakerOn;
+      setSpeakerUI(next);
 
-      if (speakerOn) {
+      if (next) {
         try {
           const res = await fetch("/state");
           const data = await res.json();
@@ -699,9 +1132,7 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
         } catch (e) {
           lastReplyId = 0;
         }
-        replyText.classList.remove("muted");
-        replyText.textContent = "Phone speaker active. Carbon is ready.";
-        speakText("Carbon speaker connected.");
+        speakText("Phone speaker enabled.");
       } else {
         if ("speechSynthesis" in window) window.speechSynthesis.cancel();
         isSpeakingLocal = false;
@@ -712,6 +1143,7 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
 
     moodChips.forEach((chip) => {
       chip.addEventListener("click", () => {
+        if (!isConnected) return;
         const mode = chip.dataset.mode;
         setVisualMode(mode);
         postState({ mode });
@@ -719,6 +1151,7 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
     });
 
     async function sendPrompt(text) {
+      if (!isConnected) return;
       const prompt = (text || "").trim();
       if (!prompt) return;
       replyText.classList.remove("muted");
@@ -763,7 +1196,6 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
       if (e.key === "Enter") sendBtn.click();
     });
 
-    // Built-in mobile/desktop voice recognition
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (SpeechRec) {
       const recog = new SpeechRec();
@@ -771,7 +1203,8 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
       recog.interimResults = false;
 
       micBtn.addEventListener("click", () => {
-        if (!speakerOn) speakerToggle.click();
+        if (!isConnected) return;
+        if (!speakerOn) setSpeakerUI(true);
         micBtn.classList.add("recording");
         setVisualMode("listening");
         postState({ mode: "listening" });
@@ -796,8 +1229,8 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
       micBtn.style.display = "none";
     }
 
-    // Background /state sync loop
     setInterval(async () => {
+      if (!isConnected) return;
       try {
         const res = await fetch("/state");
         const data = await res.json();
@@ -814,7 +1247,7 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
     }, 600);
 
     // =========================================================================
-    // 2. REALISTIC RAYMARCHED 3D LIQUID-SILVER / OBSIDIAN ORB (PURE WEBGL GLSL)
+    // 3. REALISTIC RAYMARCHED 3D LIQUID-SILVER / OBSIDIAN ORB (PURE WEBGL GLSL)
     // =========================================================================
     const canvas = document.getElementById("orbCanvas");
     const gl = canvas.getContext("webgl", { alpha: true, antialias: true, powerPreference: "high-performance" });
@@ -855,7 +1288,6 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
         uniform float uSpeed;
         uniform float uGlow;
 
-        // WebGL1-safe 3D Simplex Noise
         vec4 permute(vec4 x) { return mod(((x * 34.0) + 1.0) * x, 289.0); }
         vec4 taylorInvSqrt(vec4 r) { return 1.79284291400159 - 0.85373472095314 * r; }
 
@@ -907,19 +1339,15 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
           return mat2(c, -s, s, c);
         }
 
-        // Displaced 3D liquid-titanium sphere SDF
         float mapOrb(vec3 p) {
           vec3 q = p;
           q.xz *= rot2(uTime * 0.22 + uMouse.x * 0.45);
           q.yz *= rot2(uTime * 0.14 - uMouse.y * 0.35);
-
           float t = uTime * uSpeed;
           float n1 = snoise(q * 1.45 + vec3(0.0, t * 0.45, t * 0.28));
           float n2 = snoise(q * 2.95 - vec3(t * 0.55, 0.0, t * 0.42)) * 0.42;
           float ridge = sin(q.y * 5.0 + t * 2.1) * 0.015 * uAmp;
-          float disp = (n1 + n2) * uAmp + ridge;
-
-          return length(p) - (0.96 + disp);
+          return length(p) - (0.96 + (n1 + n2) * uAmp + ridge);
         }
 
         vec3 calcNormal(vec3 p) {
@@ -932,39 +1360,25 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
           );
         }
 
-        // Apple-style monochrome studio softbox environment reflection
         vec3 studioEnv(vec3 r) {
-          // Dark obsidian-graphite base gradient
           vec3 col = mix(vec3(0.04, 0.043, 0.052), vec3(0.16, 0.17, 0.20), smoothstep(-0.6, 0.7, r.y));
-
-          // Overhead wide studio softbox (greyish-white)
           float topBox = smoothstep(0.58, 0.92, r.y) * smoothstep(0.75, 0.1, abs(r.x));
           col += vec3(0.95, 0.96, 0.99) * topBox * 1.35;
-
-          // Curved side silver studio strip (left key)
           float leftStrip = smoothstep(0.42, 0.88, -r.x) * smoothstep(0.65, 0.0, abs(r.y - 0.12));
           col += vec3(0.76, 0.79, 0.85) * leftStrip * 0.85;
-
-          // Subtle right cool-silver rim reflection
           float rightRim = smoothstep(0.55, 0.94, r.x) * smoothstep(0.55, 0.0, abs(r.y + 0.08));
           col += vec3(0.62, 0.65, 0.72) * rightRim * 0.55;
-
-          // Crisp metallic horizon reflection band
           float band = exp(-pow((r.y + 0.14) * 6.5, 2.0));
           col += vec3(0.30, 0.32, 0.37) * band;
-
           return col;
         }
 
         void main() {
           vec2 uv = vUv;
           float rad = length(uv);
-
-          // Soft floating ambient silver halo behind orb
           float bgHalo = exp(-rad * rad * 3.2) * (0.14 + uGlow * 0.12);
           vec3 bgCol = vec3(0.78, 0.81, 0.88) * bgHalo;
 
-          // Fast bounding check for 60 FPS on phones & 4GB laptops
           if (rad > 0.96) {
             gl_FragColor = vec4(bgCol, clamp(bgHalo * 1.4, 0.0, 1.0));
             return;
@@ -978,10 +1392,7 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
           for (int i = 0; i < 44; i++) {
             vec3 p = ro + rd * t;
             float d = mapOrb(p);
-            if (d < 0.0022) {
-              hit = true;
-              break;
-            }
+            if (d < 0.0022) { hit = true; break; }
             t += d * 0.76;
             if (t > 4.8) break;
           }
@@ -996,11 +1407,9 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
           vec3 V = normalize(-rd);
           vec3 R = reflect(-V, N);
 
-          // Physically-inspired Schlick Fresnel for brushed liquid titanium/silver
           float ndotv = clamp(dot(N, V), 0.0, 1.0);
           float fresnel = pow(1.0 - ndotv, 3.2);
 
-          // Key and fill specular lights
           vec3 L1 = normalize(vec3(-0.65, 0.82, 0.72));
           vec3 L2 = normalize(vec3(0.78, -0.35, 0.65));
           vec3 H1 = normalize(L1 + V);
@@ -1009,34 +1418,25 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
           float diff1 = clamp(dot(N, L1), 0.0, 1.0);
           float spec1 = pow(clamp(dot(N, H1), 0.0, 1.0), 48.0);
           float spec2 = pow(clamp(dot(N, H2), 0.0, 1.0), 22.0);
-
-          // Subtle crevice depth / AO from displacement height
           float heightAO = clamp((length(pos) - 0.86) * 4.2, 0.35, 1.08);
 
-          // Deep blackish-grey titanium core + liquid silver environment reflections
           vec3 baseMetal = mix(vec3(0.075, 0.08, 0.095), vec3(0.24, 0.255, 0.29), diff1);
           vec3 envRefl = studioEnv(R);
-
           vec3 col = mix(baseMetal, envRefl, 0.62 + fresnel * 0.34) * heightAO;
 
-          // Sharp greyish-white specular highlights + crisp silver Fresnel rim
           col += vec3(0.96, 0.97, 1.0) * spec1 * 1.15;
           col += vec3(0.72, 0.76, 0.84) * spec2 * 0.42;
           col += vec3(0.88, 0.90, 0.95) * fresnel * (0.58 + uGlow * 0.45);
 
-          // Soft internal neural pulse along contours when active
           float pulseWave = 0.5 + 0.5 * sin(pos.y * 7.0 - uTime * 4.5);
           col += vec3(0.85, 0.88, 0.95) * fresnel * pulseWave * uGlow * 0.25;
 
-          // Filmic tone-mapping & gamma lift for crisp Apple-grade contrast
           col = col / (col + vec3(0.72));
           col = pow(col, vec3(0.92));
 
-          // Soft anti-aliased edge
           float edgeAlpha = smoothstep(0.0, 0.14, ndotv);
           vec3 finalCol = mix(bgCol, col, edgeAlpha);
           float finalAlpha = max(edgeAlpha, clamp(bgHalo * 1.4, 0.0, 1.0));
-
           gl_FragColor = vec4(finalCol, finalAlpha);
         }
       `;
@@ -1067,17 +1467,18 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
       const uSpeed = gl.getUniformLocation(prog, "uSpeed");
       const uGlow  = gl.getUniformLocation(prog, "uGlow");
 
-      let curAmp = 0.055, curSpeed = 0.75, curGlow = 0.18;
+      let curAmp = 0.045, curSpeed = 0.65, curGlow = 0.14;
       let startMs = performance.now();
 
       function drawFrame(now) {
         const t = (now - startMs) * 0.001;
-
         pointerX += (targetPtrX - pointerX) * 0.06;
         pointerY += (targetPtrY - pointerY) * 0.06;
 
         let tgtAmp = 0.052, tgtSpeed = 0.72, tgtGlow = 0.18;
-        if (currentMode === "listening") {
+        if (!isConnected) {
+          tgtAmp = 0.036; tgtSpeed = 0.45; tgtGlow = 0.10;
+        } else if (currentMode === "listening") {
           tgtAmp = 0.082; tgtSpeed = 1.35; tgtGlow = 0.62;
         } else if (currentMode === "thinking") {
           tgtAmp = 0.095; tgtSpeed = 2.05; tgtGlow = 0.55;
@@ -1111,7 +1512,6 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
       }
       requestAnimationFrame(drawFrame);
     } else {
-      // Clean Canvas2D metallic sphere fallback if WebGL is unavailable
       const ctx = canvas.getContext("2d");
       function drawFallback(now) {
         const w = canvas.width, h = canvas.height;
