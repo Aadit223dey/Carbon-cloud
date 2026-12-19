@@ -1,9 +1,17 @@
 import os
 import re
+import io
+import math
 import time
+import wave
+import array
+import shutil
 import threading
+import subprocess
 import requests
-from flask import Flask, jsonify, request, render_template_string
+from collections import OrderedDict
+from flask import Flask, jsonify, request, Response, render_template_string
+from gtts import gTTS
 
 app = Flask(__name__)
 
@@ -19,14 +27,204 @@ carbon_state = {
     "post_mood": "idle",
     "reply": "",
     "reply_id": 0,
-    "server_seq": 0,      # Increments ONLY on web/AI commands (prevents ESP32 echo loops)
-    "speech_only": False, # True for physical ESP32 reactions so phone TTS keeps OLED mood intact
+    "audio_id": 0,
+    "audio_output": "hardware",  # "hardware" (ESP32 PAM8403) | "phone" (Mobile browser)
+    "server_seq": 0,             # Increments ONLY on web/AI changes
+    "speech_only": False,        # True for ESP32 physical reactions
     "updated_at": time.time(),
 }
 robot_status = {"esp_last_seen": 0.0}
 
+# In-memory audio stores (keeps repeated tap/pet/clap lines instant!)
+audio_lock = threading.Lock()
+audio_by_id = OrderedDict()      # audio_id -> {"pcm8": bytes, "wav16": bytes}
+audio_cache = OrderedDict()      # (text, mood) -> {"pcm8": bytes, "wav16": bytes}
+MAX_AUDIO_ITEMS = 40
 
-def set_state(mode=None, reply=None, post_mood=None, speech_only=False, bump_seq=True):
+
+def get_ffmpeg_bin():
+    path = shutil.which("ffmpeg")
+    if path:
+        return path
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return None
+
+
+def build_goku_powerup_pcm16(sr=16000, duration=1.15):
+    """Smooth, dramatic rising Goku 'Aaaahhh' vocal-formant + aura swell (never shrill)."""
+    n = int(sr * duration)
+    out = array.array("h", [0] * n)
+    ph0 = ph1 = ph2 = ph3 = 0.0
+    two_pi = 2.0 * math.pi
+    seed = 1234567
+
+    for i in range(n):
+        p = i / n
+        # Smooth attack + steady heroic hold + clean release before spoken sentence
+        if p < 0.14:
+            env = p / 0.14
+        elif p > 0.86:
+            env = (1.0 - p) / 0.14
+        else:
+            env = 0.88 + 0.12 * math.sin(p * 34.0)
+
+        # Rising heroic chest voice pitch (165 Hz -> 275 Hz) with subtle power vibrato
+        f0 = 165.0 + 110.0 * (p ** 1.25) + 4.5 * math.sin(p * 42.0)
+        # "Ah" vowel formants (~720 Hz and ~1120 Hz) + warm harmonic body
+        ph0 += two_pi * f0 / sr
+        ph1 += two_pi * (f0 * 2.0) / sr
+        ph2 += two_pi * (720.0 + 80.0 * p) / sr
+        ph3 += two_pi * (1120.0 + 120.0 * p) / sr
+
+        # Subtle low-rumble Super Saiyan energy aura (softened noise)
+        seed = (1103515245 * seed + 12345) & 0x7FFFFFFF
+        noise = ((seed / 0x7FFFFFFF) * 2.0 - 1.0) * 0.16 * (0.35 + 0.65 * p)
+
+        vocal = (
+            0.44 * math.sin(ph0)
+            + 0.28 * math.sin(ph1)
+            + 0.18 * math.sin(ph2) * (0.6 + 0.4 * math.sin(ph0))
+            + 0.10 * math.sin(ph3) * (0.6 + 0.4 * math.sin(ph0))
+            + noise
+        )
+        sample = max(-0.88, min(0.88, vocal * env * 0.82))
+        out[i] = int(sample * 32767)
+    return out
+
+
+def pcm16_to_wav_bytes(samples_i16, sr=16000):
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(samples_i16.tobytes())
+    return buf.getvalue()
+
+
+def pcm16_16k_to_u8_8k(samples_i16):
+    """Downsample 16 kHz signed 16-bit PCM -> 8 kHz unsigned 8-bit PCM for ESP32 DAC."""
+    # Simple 2-tap averaging reduces aliasing and keeps voice clean on PAM8403
+    n_out = len(samples_i16) // 2
+    out = bytearray(n_out)
+    for i in range(n_out):
+        avg = (samples_i16[2 * i] + samples_i16[2 * i + 1]) >> 1
+        val = (avg >> 8) + 128
+        if val < 0:
+            val = 0
+        elif val > 255:
+            val = 255
+        out[i] = val
+    return bytes(out)
+
+
+def mood_ffmpeg_filter(mood):
+    """Tune pitch & speed so Carbon sounds lively and expressive like EMO."""
+    m = (mood or "idle").lower()
+    if m == "goku":
+        return "aresample=24000,asetrate=24000*0.92,aresample=24000,atempo=1.06,highpass=f=140,lowpass=f=3600,volume=1.35"
+    if m == "angry":
+        return "aresample=24000,asetrate=24000*0.95,aresample=24000,atempo=1.08,highpass=f=160,lowpass=f=3500,volume=1.35"
+    if m in ("sad", "sleepy", "drowsy1", "drowsy2", "drowsy3"):
+        return "aresample=24000,asetrate=24000*0.98,aresample=24000,atempo=0.92,highpass=f=160,lowpass=f=3400,volume=1.30"
+    if m in ("shy", "happy", "love"):
+        return "aresample=24000,asetrate=24000*1.18,aresample=24000,atempo=0.90,highpass=f=180,lowpass=f=3600,volume=1.40"
+    return "aresample=24000,asetrate=24000*1.14,aresample=24000,atempo=0.92,highpass=f=180,lowpass=f=3600,volume=1.38"
+
+
+def synthesize_voice(text, mood="idle"):
+    """Generate cached 16k WAV (phone) + 8k 8-bit PCM (ESP32 speaker)."""
+    clean_text = re.sub(r"[*_`#~\[\]]+", "", str(text or "")).strip()
+    if not clean_text:
+        return None
+    m = (mood or "idle").lower()
+    cache_key = (clean_text, m)
+
+    with audio_lock:
+        if cache_key in audio_cache:
+            audio_cache.move_to_end(cache_key)
+            return audio_cache[cache_key]
+
+    ffmpeg_bin = get_ffmpeg_bin()
+    if not ffmpeg_bin:
+        return None
+
+    try:
+        # 1. Generate real spoken voice MP3 via gTTS
+        mp3_buf = io.BytesIO()
+        gTTS(text=clean_text, lang="en", tld="com", slow=False).write_to_fp(mp3_buf)
+        mp3_bytes = mp3_buf.getvalue()
+
+        # 2. Convert & pitch-tune into 16 kHz mono signed 16-bit PCM (max 6.8s for ESP32 RAM safety)
+        cmd = [
+            ffmpeg_bin, "-hide_banner", "-loglevel", "error",
+            "-i", "pipe:0",
+            "-af", mood_ffmpeg_filter(m),
+            "-t", "6.8",
+            "-f", "s16le", "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1",
+            "pipe:1",
+        ]
+        proc = subprocess.run(cmd, input=mp3_bytes, capture_output=True, timeout=18)
+        if proc.returncode != 0 or not proc.stdout:
+            return None
+
+        speech_i16 = array.array("h")
+        speech_i16.frombytes(proc.stdout)
+
+        # 3. For Goku mode, prepend the dramatic rising Super Saiyan power-up 'Aaaahhh'
+        if m == "goku":
+            intro = build_goku_powerup_pcm16(sr=16000, duration=1.15)
+            pause = array.array("h", [0] * int(16000 * 0.12))
+            combined = array.array("h")
+            combined.extend(intro)
+            combined.extend(pause)
+            combined.extend(speech_i16)
+            # Cap total clip to 7.0s (56,000 bytes at 8 kHz) so ESP32 plays full clip cleanly
+            max_samples = 16000 * 7
+            if len(combined) > max_samples:
+                combined = combined[:max_samples]
+            final_i16 = combined
+        else:
+            final_i16 = speech_i16
+
+        bundle = {
+            "wav16": pcm16_to_wav_bytes(final_i16, sr=16000),
+            "pcm8": pcm16_16k_to_u8_8k(final_i16),
+        }
+
+        with audio_lock:
+            audio_cache[cache_key] = bundle
+            if len(audio_cache) > MAX_AUDIO_ITEMS:
+                audio_cache.popitem(last=False)
+        return bundle
+    except Exception as exc:
+        print(f"[TTS ERROR] {exc}", flush=True)
+        return None
+
+
+def store_audio_bundle(bundle):
+    if not bundle:
+        return 0
+    with state_lock:
+        carbon_state["audio_id"] += 1
+        aid = carbon_state["audio_id"]
+    with audio_lock:
+        audio_by_id[aid] = bundle
+        if len(audio_by_id) > MAX_AUDIO_ITEMS:
+            audio_by_id.popitem(last=False)
+    return aid
+
+
+def set_state(mode=None, reply=None, post_mood=None, speech_only=False, bump_seq=True, audio_output=None, voice_mood=None):
+    aid = None
+    if reply is not None:
+        bundle = synthesize_voice(reply, mood=voice_mood or mode or "idle")
+        if bundle:
+            aid = store_audio_bundle(bundle)
+
     with state_lock:
         if mode is not None:
             m = str(mode).strip().lower()
@@ -35,6 +233,8 @@ def set_state(mode=None, reply=None, post_mood=None, speech_only=False, bump_seq
         if post_mood is not None:
             pm = str(post_mood).strip().lower()
             carbon_state["post_mood"] = pm if pm in VALID_MOODS else "idle"
+        if audio_output in ("hardware", "phone"):
+            carbon_state["audio_output"] = audio_output
         if reply is not None:
             carbon_state["reply"] = str(reply)
             carbon_state["reply_id"] += 1
@@ -42,15 +242,18 @@ def set_state(mode=None, reply=None, post_mood=None, speech_only=False, bump_seq
         if bump_seq:
             carbon_state["server_seq"] += 1
         carbon_state["updated_at"] = time.time()
-        return dict(carbon_state)
+        snap = dict(carbon_state)
+        if aid is not None:
+            snap["audio_id"] = aid
+        return snap
 
 
 @app.route("/health", methods=["GET"])
 def health():
     return jsonify({
         "status": "ok",
-        "service": "Carbon Cloud 3D Interface & ESP32 Sync",
-        "endpoints": ["/", "/speaker", "/health", "/robot/status", "/state", "/react", "/speak", "/chat"],
+        "ffmpeg_ready": bool(get_ffmpeg_bin()),
+        "service": "Carbon Cloud 3D Interface & Real Voice Sync",
     })
 
 
@@ -60,12 +263,41 @@ def get_robot_status():
     with state_lock:
         last_seen = robot_status["esp_last_seen"]
         mode = carbon_state["mode"]
+        out = carbon_state["audio_output"]
     age = (now - last_seen) if last_seen > 0 else None
     return jsonify({
         "online": (age is not None and age <= 12.0),
         "last_seen_sec": round(age, 1) if age is not None else None,
         "mode": mode,
+        "audio_output": out,
     })
+
+
+@app.route("/audio/output", methods=["POST"])
+def set_audio_output():
+    data = request.get_json(silent=True) or {}
+    target = (data.get("output") or "").strip().lower()
+    if target not in ("hardware", "phone"):
+        return jsonify({"error": "output must be 'hardware' or 'phone'"}), 400
+    return jsonify(set_state(audio_output=target, bump_seq=False))
+
+
+@app.route("/audio/<int:aid>.pcm", methods=["GET"])
+def serve_pcm8(aid):
+    with audio_lock:
+        item = audio_by_id.get(aid)
+    if not item:
+        return jsonify({"error": "Audio clip expired or not found"}), 404
+    return Response(item["pcm8"], mimetype="application/octet-stream")
+
+
+@app.route("/audio/<int:aid>.wav", methods=["GET"])
+def serve_wav16(aid):
+    with audio_lock:
+        item = audio_by_id.get(aid)
+    if not item:
+        return jsonify({"error": "Audio clip expired or not found"}), 404
+    return Response(item["wav16"], mimetype="audio/wav")
 
 
 @app.route("/state", methods=["GET", "POST"])
@@ -76,6 +308,7 @@ def state():
             mode=data.get("mode"),
             reply=data.get("reply"),
             post_mood=data.get("post_mood"),
+            audio_output=data.get("audio_output"),
             speech_only=False,
             bump_seq=True,
         ))
@@ -92,7 +325,7 @@ def state():
 
 @app.route("/react", methods=["POST"])
 def react():
-    """Called by ESP32 on physical tap/pet/clap: speaks on phone & syncs 3D orb without hijacking OLED."""
+    """Called by ESP32 on physical tap/pet/clap: generates real voice & returns audio_id immediately."""
     data = request.get_json(silent=True) or {}
     text = (data.get("text") or "").strip()
     mode = (data.get("mode") or "idle").strip().lower()
@@ -102,6 +335,7 @@ def react():
         mode=mode,
         reply=text if text else None,
         post_mood=mode,
+        voice_mood=mode,
         speech_only=True,
         bump_seq=False,
     ))
@@ -111,9 +345,17 @@ def react():
 def speak():
     data = request.get_json(silent=True) or {}
     text = (data.get("text") or data.get("reply") or "").strip()
+    mood = (data.get("mode") or "idle").strip().lower()
     if not text:
         return jsonify({"error": "Missing 'text' field"}), 400
-    return jsonify(set_state(mode="speaking", reply=text, post_mood="idle", speech_only=False, bump_seq=True))
+    return jsonify(set_state(
+        mode="speaking",
+        reply=text,
+        post_mood=mood,
+        voice_mood=mood,
+        speech_only=False,
+        bump_seq=True,
+    ))
 
 
 @app.route("/chat", methods=["POST"])
@@ -127,8 +369,8 @@ def chat():
 
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
-        fallback = f"I heard {prompt}. Add GEMINI_API_KEY in Render environment variables to enable full AI responses."
-        return jsonify(set_state(mode="speaking", reply=fallback, post_mood="idle", speech_only=False, bump_seq=True))
+        fallback = f"I heard {prompt}. Add your Gemini API key in Render to unlock full answers."
+        return jsonify(set_state(mode="speaking", reply=fallback, post_mood="idle", voice_mood="idle", bump_seq=True))
 
     primary_model = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
     candidate_models = [primary_model]
@@ -136,16 +378,16 @@ def chat():
         candidate_models.append("gemini-3.6-flash")
 
     system_prompt = (
-        "You are Carbon, a lively, expressive, warm desktop companion robot like EMO. "
+        "You are Carbon, a lively, warm desktop companion robot like EMO. "
         "Start EVERY reply with exactly ONE mood tag from this list based on the user's message: "
-        "[MOOD:idle] for normal questions/facts, "
+        "[MOOD:idle] for normal questions or facts, "
         "[MOOD:happy] for thank you, greetings, excitement, or good news, "
-        "[MOOD:shy] for compliments like 'you are cute', 'you are awesome', 'good job', or praise, "
+        "[MOOD:shy] for compliments like 'you are cute', 'you are awesome', or praise, "
         "[MOOD:love] for deep affection like 'I love you' or 'best friend', "
-        "[MOOD:sad] for insults, criticism, or mean remarks like 'you are bad' or 'you know nothing', "
-        "[MOOD:surprised] for shocking facts or sudden surprises, "
+        "[MOOD:sad] for insults or mean remarks like 'you are bad' or 'you know nothing', "
+        "[MOOD:surprised] for shocking facts, "
         "[MOOD:angry] only if playfully provoked. "
-        "After the tag, reply naturally in 1 to 3 short spoken sentences with no markdown, asterisks, or emojis.\n\n"
+        "After the tag, reply naturally in 1 to 2 short spoken sentences (maximum 22 words) with no markdown, asterisks, or emojis.\n\n"
         f"User: {prompt}"
     )
     payload = {"contents": [{"parts": [{"text": system_prompt}]}]}
@@ -185,6 +427,7 @@ def chat():
                 mode="speaking",
                 reply=reply_text,
                 post_mood=detected_mood,
+                voice_mood=detected_mood,
                 speech_only=False,
                 bump_seq=True,
             ))
@@ -192,7 +435,7 @@ def chat():
             last_error = str(exc)
 
     err_reply = "I ran into a brief network hiccup reaching the AI server."
-    updated = set_state(mode="speaking", reply=err_reply, post_mood="sad", speech_only=False, bump_seq=True)
+    updated = set_state(mode="speaking", reply=err_reply, post_mood="sad", voice_mood="sad", bump_seq=True)
     updated["detail"] = last_error
     return jsonify(updated), 502
 
@@ -207,8 +450,7 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
     :root {
       --bg-0: #060709;
       --surface: rgba(20, 22, 27, 0.72);
-      --surface-hover: rgba(34, 37, 45, 0.85);
-      --border: rgba(255, 255, 255, 0.085);
+      --border: rgba(255, 255, 255, 0.09);
       --border-strong: rgba(255, 255, 255, 0.16);
       --text-primary: #f4f5f7;
       --text-secondary: #98a0ad;
@@ -253,6 +495,7 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
     }
     .app.locked .orb-stage { opacity: 0.55; filter: blur(3px); pointer-events: none; }
 
+    /* ================= CONNECTION GATE ================= */
     .connect-gate {
       position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center;
       padding: 20px; background: rgba(6, 7, 9, 0.52); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
@@ -261,17 +504,17 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
     .connect-gate.hidden { opacity: 0; visibility: hidden; pointer-events: none; }
 
     .gate-card {
-      width: 100%; max-width: 410px; padding: 30px 26px 24px; border-radius: 24px;
-      background: linear-gradient(180deg, rgba(24, 26, 33, 0.90) 0%, rgba(12, 14, 19, 0.94) 100%);
+      width: 100%; max-width: 410px; padding: 28px 24px 22px; border-radius: 24px;
+      background: linear-gradient(180deg, rgba(24, 26, 33, 0.92) 0%, rgba(12, 14, 19, 0.95) 100%);
       border: 1px solid rgba(255, 255, 255, 0.13);
       box-shadow: 0 32px 80px rgba(0, 0, 0, 0.78), inset 0 1px 0 rgba(255, 255, 255, 0.12);
-      text-align: center; display: flex; flex-direction: column; align-items: center; gap: 16px;
+      text-align: center; display: flex; flex-direction: column; align-items: center; gap: 15px;
     }
 
     .gate-emblem {
-      width: 54px; height: 54px; border-radius: 50%; position: relative;
+      width: 52px; height: 52px; border-radius: 50%; position: relative;
       background: radial-gradient(circle at 32% 28%, #ffffff 0%, #c6ccd8 30%, #3a3f4b 72%, #0e1015 100%);
-      box-shadow: 0 0 0 1px rgba(255,255,255,0.22), 0 12px 32px rgba(0,0,0,0.7), 0 0 36px rgba(220,226,238,0.16);
+      box-shadow: 0 0 0 1px rgba(255,255,255,0.22), 0 12px 32px rgba(0,0,0,0.7);
     }
     .gate-emblem::after {
       content: ""; position: absolute; inset: -7px; border-radius: 50%;
@@ -284,7 +527,7 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
       color: var(--text-secondary); padding: 4px 11px; border-radius: 999px;
       background: rgba(255, 255, 255, 0.04); border: 1px solid var(--border);
     }
-    .gate-title { font-size: 22px; font-weight: 600; letter-spacing: -0.02em; color: #ffffff; line-height: 1.2; }
+    .gate-title { font-size: 22px; font-weight: 600; letter-spacing: -0.02em; color: #ffffff; }
     .gate-desc { font-size: 13.5px; line-height: 1.5; color: var(--text-secondary); max-width: 320px; }
 
     .telemetry-box {
@@ -294,140 +537,105 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
     .telemetry-row { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--text-secondary); }
     .telemetry-val { display: inline-flex; align-items: center; gap: 7px; font-weight: 500; color: var(--text-primary); }
 
-    .gate-audio-opt {
-      width: 100%; display: flex; align-items: center; justify-content: space-between;
-      padding: 10px 14px; border-radius: 12px; background: rgba(255, 255, 255, 0.025);
-      border: 1px solid var(--border); font-size: 12.5px; color: var(--silver); cursor: pointer;
+    /* Segmented Audio Output Switch (Phone vs Hardware Speaker) */
+    .output-switch {
+      display: inline-flex; align-items: center; padding: 3px; border-radius: 999px;
+      background: rgba(255, 255, 255, 0.05); border: 1px solid var(--border-strong);
+      backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
     }
-    .gate-audio-opt input { accent-color: #e5e7eb; width: 15px; height: 15px; cursor: pointer; }
+    .output-opt {
+      border: none; background: transparent; color: var(--text-secondary);
+      font-size: 11.5px; font-weight: 600; padding: 6px 12px; border-radius: 999px;
+      cursor: pointer; transition: all 0.2s ease; white-space: nowrap;
+    }
+    .output-opt.active {
+      background: linear-gradient(180deg, #ffffff 0%, #d4d8e0 100%);
+      color: #090a0d; box-shadow: 0 2px 10px rgba(0,0,0,0.4);
+    }
 
     .connect-btn {
       width: 100%; height: 46px; border-radius: 14px; border: 1px solid rgba(255, 255, 255, 0.85);
       background: linear-gradient(180deg, #ffffff 0%, #d2d7e0 100%); color: #08090c;
       font-size: 14px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 9px;
-      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45), 0 0 24px rgba(255, 255, 255, 0.14);
-      transition: transform 0.12s ease, opacity 0.2s ease;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
     }
-    .connect-btn:hover { opacity: 0.94; }
-    .connect-btn:active { transform: scale(0.985); }
     .connect-btn:disabled { opacity: 0.65; cursor: wait; }
-
     .gate-feedback { font-size: 12px; min-height: 18px; color: var(--text-secondary); line-height: 1.45; }
     .demo-bypass {
       background: transparent; border: none; color: var(--text-muted); font-size: 12px;
       text-decoration: underline; text-underline-offset: 3px; cursor: pointer; padding: 4px 8px; display: none;
     }
     .demo-bypass.visible { display: inline-block; }
-    .demo-bypass:hover { color: var(--silver); }
 
-    header { display: flex; align-items: center; justify-content: space-between; gap: 12px; transition: opacity 0.4s ease, filter 0.4s ease; }
-    .brand { display: flex; align-items: center; gap: 11px; }
+    /* ================= HEADER ================= */
+    header { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    .brand { display: flex; align-items: center; gap: 10px; }
     .brand-mark {
       width: 26px; height: 26px; border-radius: 50%;
       background: radial-gradient(circle at 32% 28%, #ffffff 0%, #b5bcc8 36%, #343842 75%, #111318 100%);
       box-shadow: 0 0 0 1px rgba(255,255,255,0.18), 0 4px 14px rgba(0,0,0,0.6);
     }
-    .brand-text { display: flex; flex-direction: column; gap: 1px; }
-    .brand-name { font-size: 13px; font-weight: 600; letter-spacing: 0.22em; color: var(--text-primary); }
+    .brand-name { font-size: 13px; font-weight: 600; letter-spacing: 0.22em; }
     .brand-sub { font-size: 10.5px; color: var(--text-muted); letter-spacing: 0.04em; }
-    .header-controls { display: flex; align-items: center; gap: 10px; }
+    .header-controls { display: flex; align-items: center; gap: 8px; }
 
     .esp-pill {
-      display: inline-flex; align-items: center; gap: 7px; padding: 7px 12px; border-radius: 999px;
-      background: rgba(255, 255, 255, 0.035); border: 1px solid var(--border); font-size: 11.5px; font-weight: 500;
-      color: var(--text-secondary); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); cursor: pointer;
+      display: inline-flex; align-items: center; gap: 7px; padding: 7px 11px; border-radius: 999px;
+      background: rgba(255, 255, 255, 0.035); border: 1px solid var(--border); font-size: 11px; font-weight: 500;
+      color: var(--text-secondary); cursor: pointer;
     }
-    .esp-pill:hover { background: rgba(255, 255, 255, 0.08); color: var(--text-primary); border-color: var(--border-strong); }
-
-    .dot { width: 6px; height: 6px; border-radius: 50%; background: #6b7280; transition: background 0.25s ease, box-shadow 0.25s ease; }
+    .dot { width: 6px; height: 6px; border-radius: 50%; background: #6b7280; transition: all 0.25s ease; }
     .dot.live { background: #f4f5f7; box-shadow: 0 0 10px rgba(255, 255, 255, 0.9); }
 
-    .speaker-btn {
-      display: inline-flex; align-items: center; gap: 9px; padding: 7px 14px 7px 12px; border-radius: 999px;
-      border: 1px solid var(--border-strong); background: var(--surface); color: var(--text-secondary);
-      font-size: 12px; font-weight: 500; cursor: pointer; backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
-      transition: all 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
-      box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-    }
-    .speaker-btn:hover { background: var(--surface-hover); color: var(--text-primary); }
-    .speaker-btn.active {
-      background: linear-gradient(180deg, #f5f6f8 0%, #d4d8e0 100%); color: #0b0c10; border-color: #ffffff;
-      box-shadow: 0 0 24px rgba(255, 255, 255, 0.22), 0 6px 20px rgba(0, 0, 0, 0.45);
-    }
-    .speaker-btn svg { width: 14px; height: 14px; flex-shrink: 0; }
-    .toggle-track { width: 26px; height: 15px; border-radius: 999px; background: rgba(255, 255, 255, 0.14); position: relative; }
-    .speaker-btn.active .toggle-track { background: rgba(11, 12, 16, 0.22); }
-    .toggle-thumb {
-      width: 11px; height: 11px; border-radius: 50%; background: #9ca3af; position: absolute; top: 2px; left: 2px;
-      transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1), background 0.22s ease;
-    }
-    .speaker-btn.active .toggle-thumb { transform: translateX(11px); background: #0b0c10; }
-
+    /* ================= CENTER ORB ================= */
     main { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; }
-    .orb-stage {
-      position: relative; width: min(350px, 70vw, 42vh); height: min(350px, 70vw, 42vh);
-      display: flex; align-items: center; justify-content: center; transition: opacity 0.45s ease, filter 0.45s ease;
-    }
-    #orbCanvas { width: 100%; height: 100%; display: block; cursor: grab; }
-    #orbCanvas:active { cursor: grabbing; }
+    .orb-stage { position: relative; width: min(340px, 68vw, 40vh); height: min(340px, 68vw, 40vh); display: flex; align-items: center; justify-content: center; }
+    #orbCanvas { width: 100%; height: 100%; display: block; }
     .orb-shadow {
       position: absolute; bottom: 4%; width: 54%; height: 14px; border-radius: 50%;
-      background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.85) 0%, rgba(0, 0, 0, 0.25) 55%, transparent 80%);
-      filter: blur(7px); pointer-events: none; animation: shadowBreathe 4.2s ease-in-out infinite;
+      background: radial-gradient(ellipse at center, rgba(0,0,0,0.85) 0%, rgba(0,0,0,0.25) 55%, transparent 80%);
+      filter: blur(7px); pointer-events: none;
     }
-    @keyframes shadowBreathe { 0%, 100% { transform: scale(1); opacity: 0.75; } 50% { transform: scale(0.88); opacity: 0.52; } }
 
-    .status-stack {
-      display: flex; flex-direction: column; align-items: center; text-align: center; gap: 10px;
-      max-width: 620px; width: 100%; padding: 0 8px; transition: opacity 0.4s ease, filter 0.4s ease;
-    }
+    .status-stack { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 9px; max-width: 620px; width: 100%; padding: 0 8px; }
     .state-badge {
       display: inline-flex; align-items: center; gap: 8px; padding: 5px 13px; border-radius: 999px;
       background: rgba(255, 255, 255, 0.04); border: 1px solid var(--border);
       font-size: 11px; font-weight: 600; letter-spacing: 0.16em; text-transform: uppercase; color: var(--silver);
     }
-    .reply-text { font-size: clamp(14px, 2vw, 16px); line-height: 1.55; color: #d6dae2; min-height: 46px; max-height: 92px; overflow-y: auto; }
-    .reply-text.muted { color: var(--text-muted); font-size: 13.5px; }
+    .reply-text { font-size: clamp(14px, 2vw, 16px); line-height: 1.5; color: #d6dae2; min-height: 44px; max-height: 88px; overflow-y: auto; }
+    .reply-text.muted { color: var(--text-muted); font-size: 13px; }
 
-    footer { display: flex; flex-direction: column; align-items: center; gap: 12px; width: 100%; transition: opacity 0.4s ease, filter 0.4s ease; }
+    /* ================= FOOTER ================= */
+    footer { display: flex; flex-direction: column; align-items: center; gap: 11px; width: 100%; }
     .mood-strip { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 6px; max-width: 720px; }
     .mood-chip {
       padding: 5px 11px; border-radius: 999px; border: 1px solid var(--border); background: rgba(255, 255, 255, 0.025);
-      color: var(--text-secondary); font-size: 11.5px; font-weight: 500; cursor: pointer; transition: all 0.18s ease;
+      color: var(--text-secondary); font-size: 11.5px; font-weight: 500; cursor: pointer;
     }
-    .mood-chip:hover { background: rgba(255, 255, 255, 0.08); color: var(--text-primary); border-color: rgba(255, 255, 255, 0.2); }
     .mood-chip.active { background: rgba(244, 245, 247, 0.14); color: #ffffff; border-color: rgba(255, 255, 255, 0.34); }
 
     .command-bar {
       width: 100%; max-width: 640px; display: flex; align-items: center; gap: 8px; padding: 7px 8px 7px 14px;
       border-radius: 18px; background: linear-gradient(180deg, rgba(26, 28, 35, 0.86) 0%, rgba(15, 17, 22, 0.92) 100%);
-      border: 1px solid var(--border-strong); box-shadow: 0 18px 48px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.09);
-      backdrop-filter: blur(22px); -webkit-backdrop-filter: blur(22px);
+      border: 1px solid var(--border-strong); box-shadow: 0 18px 48px rgba(0, 0, 0, 0.65);
     }
-    .command-bar:focus-within { border-color: rgba(255, 255, 255, 0.3); box-shadow: 0 18px 50px rgba(0, 0, 0, 0.72), 0 0 0 3px rgba(255, 255, 255, 0.05); }
     .command-input { flex: 1; background: transparent; border: none; outline: none; color: var(--text-primary); font-size: 14.5px; font-family: inherit; padding: 6px 2px; }
     .command-input::placeholder { color: var(--text-muted); }
-
     .icon-btn {
       width: 38px; height: 38px; border-radius: 12px; border: 1px solid var(--border); background: rgba(255, 255, 255, 0.04);
       color: var(--silver); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; flex-shrink: 0;
     }
-    .icon-btn:hover { background: rgba(255, 255, 255, 0.11); color: #ffffff; }
-    .icon-btn.recording { background: #f4f5f7; color: #090a0d; border-color: #ffffff; box-shadow: 0 0 18px rgba(255, 255, 255, 0.45); }
-
+    .icon-btn.recording { background: #f4f5f7; color: #090a0d; border-color: #ffffff; }
     .send-btn {
       height: 38px; padding: 0 16px; border-radius: 12px; border: 1px solid rgba(255, 255, 255, 0.75);
-      background: linear-gradient(180deg, #ffffff 0%, #cfd4de 100%); color: #090a0d;
-      font-size: 13px; font-weight: 600; cursor: pointer; flex-shrink: 0;
+      background: linear-gradient(180deg, #ffffff 0%, #cfd4de 100%); color: #090a0d; font-size: 13px; font-weight: 600; cursor: pointer;
     }
-    .send-btn:hover { opacity: 0.92; }
-    .send-btn:active { transform: scale(0.97); }
 
-    @media (max-width: 540px) {
-      .app { padding: 14px 14px 18px; }
-      .brand-sub { display: none; }
-      .mood-chip { font-size: 11px; padding: 4px 9px; }
-      .gate-card { padding: 26px 20px 20px; }
+    @media (max-width: 560px) {
+      .app { padding: 12px 12px 16px; }
+      .brand-sub, .esp-pill { display: none; }
+      .output-opt { font-size: 11px; padding: 6px 9px; }
     }
   </style>
 </head>
@@ -435,17 +643,17 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
   <div class="backdrop"></div>
   <div class="grid-overlay"></div>
 
-  <div id="connectGate" class="connect-gate" role="dialog" aria-modal="true" aria-labelledby="gateTitle">
+  <div id="connectGate" class="connect-gate" role="dialog" aria-modal="true">
     <div class="gate-card">
       <div class="gate-emblem"></div>
       <div class="gate-eyebrow">CARBON MARK 5 · HARDWARE LINK</div>
-      <h1 id="gateTitle" class="gate-title">Connect to Carbon Robot</h1>
-      <p class="gate-desc">Pair with your Carbon ESP32 unit over Cloud Sync to unlock the neural AI interface and live OLED expressions.</p>
+      <h1 class="gate-title">Connect to Carbon Robot</h1>
+      <p class="gate-desc">Pair with your Carbon ESP32 over Cloud Sync to stream real spoken voice and live OLED emotions.</p>
 
       <div class="telemetry-box">
         <div class="telemetry-row">
-          <span>Cloud Relay</span>
-          <span class="telemetry-val"><span class="dot live"></span>Render Active</span>
+          <span>Cloud Voice Engine</span>
+          <span class="telemetry-val"><span class="dot live"></span>Active</span>
         </div>
         <div class="telemetry-row">
           <span>Carbon ESP32</span>
@@ -453,17 +661,12 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
         </div>
       </div>
 
-      <label class="gate-audio-opt">
-        <span>Enable Phone Speaker on Connect</span>
-        <input id="gateSpeakerCheck" type="checkbox" checked />
-      </label>
+      <div class="output-switch" aria-label="Default Speaker Output">
+        <button id="gateOutHw" class="output-opt active" type="button">Carbon Speaker</button>
+        <button id="gateOutPhone" class="output-opt" type="button">Phone Speaker</button>
+      </div>
 
       <button id="connectBtn" class="connect-btn" type="button">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M5 12.55a11 11 0 0 1 14.08 0"></path>
-          <path d="M8.53 16.11a6 6 0 0 1 6.95 0"></path>
-          <line x1="12" y1="20" x2="12.01" y2="20"></line>
-        </svg>
         <span id="connectBtnText">Connect to Carbon Robot</span>
       </button>
 
@@ -476,27 +679,22 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
     <header>
       <div class="brand">
         <div class="brand-mark"></div>
-        <div class="brand-text">
+        <div>
           <div class="brand-name">CARBON</div>
           <div class="brand-sub">MARK 5 · NEURAL COMPANION</div>
         </div>
       </div>
 
       <div class="header-controls">
-        <button id="linkPill" class="esp-pill" type="button" title="Click to disconnect and return to lock screen">
+        <button id="linkPill" class="esp-pill" type="button" title="Click to disconnect">
           <span id="syncDot" class="dot live"></span>
           <span id="linkPillText">CARBON LINKED</span>
         </button>
 
-        <button id="speakerToggle" class="speaker-btn" type="button" aria-pressed="false">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
-            <path id="spkWave1" d="M15.54 8.46a5 5 0 0 1 0 7.07" opacity="0.35"></path>
-            <path id="spkWave2" d="M19.07 4.93a10 10 0 0 1 0 14.14" opacity="0.2"></path>
-          </svg>
-          <span id="speakerLabel">Speaker Off</span>
-          <span class="toggle-track"><span class="toggle-thumb"></span></span>
-        </button>
+        <div class="output-switch" role="group" aria-label="Voice Output Destination">
+          <button id="btnOutHw" class="output-opt active" type="button">Carbon Speaker</button>
+          <button id="btnOutPhone" class="output-opt" type="button">Phone Speaker</button>
+        </div>
       </div>
     </header>
 
@@ -507,16 +705,13 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
       </div>
 
       <div class="status-stack">
-        <div id="stateBadge" class="state-badge">
-          <span class="dot live"></span>
-          <span id="modeText">IDLE</span>
-        </div>
-        <div id="replyText" class="reply-text muted">Carbon Robot connected. Speak or type a command below.</div>
+        <div class="state-badge"><span class="dot live"></span><span id="modeText">IDLE</span></div>
+        <div id="replyText" class="reply-text muted">Carbon Speaker active. Real voice streams straight to Carbon.</div>
       </div>
     </main>
 
     <footer>
-      <div class="mood-strip" id="moodStrip">
+      <div class="mood-strip">
         <button class="mood-chip active" data-mode="idle">Idle</button>
         <button class="mood-chip" data-mode="shy">Shy</button>
         <button class="mood-chip" data-mode="happy">Happy</button>
@@ -528,9 +723,9 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
       </div>
 
       <div class="command-bar">
-        <input id="promptInput" class="command-input" type="text" placeholder="Ask Carbon anything..." autocomplete="off" />
+        <input id="promptInput" class="command-input" type="text" placeholder="Talk to Carbon..." autocomplete="off" />
         <button id="micBtn" class="icon-btn" type="button" title="Speak to Carbon">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
             <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
             <line x1="12" y1="19" x2="12" y2="23"></line>
@@ -542,47 +737,82 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
     </footer>
   </div>
 
+  <audio id="phonePlayer" preload="auto"></audio>
+
   <script>
   (() => {
     let isConnected = false;
     let isHardwareLive = false;
     let currentMode = "idle";
-    let speakerOn = false;
-    let lastReplyId = -1;
-    let isSpeakingLocal = false;
+    let audioOutput = "hardware"; // "hardware" | "phone"
+    let lastAudioId = -1;
+    let isPlayingPhone = false;
     let postMoodTimer = null;
 
-    const appShell         = document.getElementById("appShell");
-    const connectGate      = document.getElementById("connectGate");
-    const connectBtn       = document.getElementById("connectBtn");
-    const connectBtnText   = document.getElementById("connectBtnText");
-    const gateEspDot       = document.getElementById("gateEspDot");
-    const gateEspText      = document.getElementById("gateEspText");
-    const gateFeedback     = document.getElementById("gateFeedback");
-    const gateSpeakerCheck = document.getElementById("gateSpeakerCheck");
-    const demoBypassBtn    = document.getElementById("demoBypassBtn");
-    const linkPill         = document.getElementById("linkPill");
-    const linkPillText     = document.getElementById("linkPillText");
-    const syncDot          = document.getElementById("syncDot");
-    const speakerToggle    = document.getElementById("speakerToggle");
-    const speakerLabel     = document.getElementById("speakerLabel");
-    const spkWave1         = document.getElementById("spkWave1");
-    const spkWave2         = document.getElementById("spkWave2");
-    const modeText         = document.getElementById("modeText");
-    const replyText        = document.getElementById("replyText");
-    const promptInput      = document.getElementById("promptInput");
-    const sendBtn          = document.getElementById("sendBtn");
-    const micBtn           = document.getElementById("micBtn");
-    const moodChips        = Array.from(document.querySelectorAll(".mood-chip"));
+    const appShell       = document.getElementById("appShell");
+    const connectGate    = document.getElementById("connectGate");
+    const connectBtn     = document.getElementById("connectBtn");
+    const connectBtnText = document.getElementById("connectBtnText");
+    const gateEspDot     = document.getElementById("gateEspDot");
+    const gateEspText    = document.getElementById("gateEspText");
+    const gateFeedback   = document.getElementById("gateFeedback");
+    const demoBypassBtn  = document.getElementById("demoBypassBtn");
+    const linkPill       = document.getElementById("linkPill");
+    const linkPillText   = document.getElementById("linkPillText");
+    const syncDot        = document.getElementById("syncDot");
+    const gateOutHw      = document.getElementById("gateOutHw");
+    const gateOutPhone   = document.getElementById("gateOutPhone");
+    const btnOutHw       = document.getElementById("btnOutHw");
+    const btnOutPhone    = document.getElementById("btnOutPhone");
+    const modeText       = document.getElementById("modeText");
+    const replyText      = document.getElementById("replyText");
+    const promptInput    = document.getElementById("promptInput");
+    const sendBtn        = document.getElementById("sendBtn");
+    const micBtn         = document.getElementById("micBtn");
+    const phonePlayer    = document.getElementById("phonePlayer");
+    const moodChips      = Array.from(document.querySelectorAll(".mood-chip"));
 
-    function setSpeakerUI(enabled) {
-      speakerOn = enabled;
-      speakerToggle.classList.toggle("active", speakerOn);
-      speakerToggle.setAttribute("aria-pressed", String(speakerOn));
-      speakerLabel.textContent = speakerOn ? "Speaker On" : "Speaker Off";
-      spkWave1.setAttribute("opacity", speakerOn ? "1" : "0.35");
-      spkWave2.setAttribute("opacity", speakerOn ? "1" : "0.2");
+    function syncOutputButtons(target) {
+      audioOutput = target;
+      const isHw = (target === "hardware");
+      gateOutHw.classList.toggle("active", isHw);
+      gateOutPhone.classList.toggle("active", !isHw);
+      btnOutHw.classList.toggle("active", isHw);
+      btnOutPhone.classList.toggle("active", !isHw);
     }
+
+    async function setAudioOutput(target, announce = true) {
+      syncOutputButtons(target);
+      try {
+        await fetch("/audio/output", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ output: target }),
+        });
+      } catch (e) {}
+
+      if (target === "phone") {
+        // Unlock mobile audio element inside user gesture
+        try { phonePlayer.play().catch(() => {}); } catch (e) {}
+        if (announce) {
+          replyText.classList.remove("muted");
+          replyText.textContent = "Voice routed to Phone Speaker.";
+        }
+      } else {
+        phonePlayer.pause();
+        if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+        isPlayingPhone = false;
+        if (announce) {
+          replyText.classList.remove("muted");
+          replyText.textContent = "Voice routed to Carbon Hardware Speaker.";
+        }
+      }
+    }
+
+    gateOutHw.onclick    = () => setAudioOutput("hardware", false);
+    gateOutPhone.onclick = () => setAudioOutput("phone", false);
+    btnOutHw.onclick     = () => setAudioOutput("hardware", true);
+    btnOutPhone.onclick  = () => setAudioOutput("phone", true);
 
     function setVisualMode(mode) {
       const m = (mode || "idle").toLowerCase();
@@ -608,7 +838,7 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
       postState({ mode: target });
       if (target !== "idle") {
         postMoodTimer = setTimeout(() => {
-          if (!isSpeakingLocal) {
+          if (!isPlayingPhone) {
             setVisualMode("idle");
             postState({ mode: "idle" });
           }
@@ -616,38 +846,48 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
       }
     }
 
-    // Dynamic expressive voice tuning (keeps OLED mood intact on physical reactions)
-    function speakText(text, opts = {}) {
-      const { speechOnly = false, moodHint = "idle", postMood = "idle" } = opts;
-      if (!speakerOn || !text || !("speechSynthesis" in window)) return;
+    function playOnPhone(audioId, fallbackText, opts = {}) {
+      if (audioOutput !== "phone") return;
+      const { speechOnly = false, postMood = "idle" } = opts;
       clearTimeout(postMoodTimer);
-      window.speechSynthesis.cancel();
 
-      const utter = new SpeechSynthesisUtterance(text);
-      utter.rate = 1.02;
-      utter.pitch = 1.0;
-
-      if (moodHint === "goku") { utter.rate = 0.92; utter.pitch = 0.84; }
-      else if (moodHint === "angry") { utter.rate = 1.06; utter.pitch = 0.90; }
-      else if (moodHint === "shy") { utter.rate = 0.98; utter.pitch = 1.12; }
-      else if (moodHint === "sad") { utter.rate = 0.88; utter.pitch = 0.86; }
-      else if (moodHint === "sleepy" || moodHint.startsWith("drowsy")) { utter.rate = 0.84; utter.pitch = 0.92; }
-      else if (moodHint === "happy" || moodHint === "love") { utter.rate = 1.04; utter.pitch = 1.08; }
-
-      if (!speechOnly) {
-        utter.onstart = () => {
-          isSpeakingLocal = true;
+      const onStart = () => {
+        if (!speechOnly) {
+          isPlayingPhone = true;
           setVisualMode("speaking");
           postState({ mode: "speaking" });
-        };
-        const finish = () => {
-          isSpeakingLocal = false;
+        }
+      };
+      const onEnd = () => {
+        if (!speechOnly) {
+          isPlayingPhone = false;
           applyPostMood(postMood);
+        }
+      };
+
+      if (audioId && audioId > 0) {
+        phonePlayer.pause();
+        phonePlayer.src = `/audio/${audioId}.wav?t=${Date.now()}`;
+        phonePlayer.onplay = onStart;
+        phonePlayer.onended = onEnd;
+        phonePlayer.onerror = () => {
+          // Fallback to Web Speech API if WAV fails
+          if (fallbackText && "speechSynthesis" in window) {
+            window.speechSynthesis.cancel();
+            const u = new SpeechSynthesisUtterance(fallbackText);
+            u.onstart = onStart; u.onend = onEnd; u.onerror = onEnd;
+            window.speechSynthesis.speak(u);
+          } else {
+            onEnd();
+          }
         };
-        utter.onend = finish;
-        utter.onerror = finish;
+        phonePlayer.play().catch(() => phonePlayer.onerror());
+      } else if (fallbackText && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(fallbackText);
+        u.onstart = onStart; u.onend = onEnd; u.onerror = onEnd;
+        window.speechSynthesis.speak(u);
       }
-      window.speechSynthesis.speak(utter);
     }
 
     async function checkRobotHeartbeat() {
@@ -675,39 +915,50 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
       syncDot.classList.toggle("live", hardwareMatched);
       linkPillText.textContent = hardwareMatched ? "CARBON LINKED" : "PREVIEW MODE";
 
+      if (!hardwareMatched && audioOutput === "hardware") {
+        await setAudioOutput("phone", false);
+      } else {
+        await setAudioOutput(audioOutput, false);
+      }
+
       try {
         const res = await fetch("/state");
         const data = await res.json();
-        lastReplyId = typeof data.reply_id === "number" ? data.reply_id : 0;
-      } catch (e) { lastReplyId = 0; }
+        lastAudioId = typeof data.audio_id === "number" ? data.audio_id : 0;
+      } catch (e) { lastAudioId = 0; }
 
-      if (gateSpeakerCheck.checked) {
-        setSpeakerUI(true);
-        replyText.classList.remove("muted");
-        replyText.textContent = hardwareMatched
-          ? "Carbon Robot linked. OLED sync and phone speaker are active."
-          : "Connected in Preview Mode. Phone speaker is active.";
-        speakText(hardwareMatched ? "Carbon robot connected and ready!" : "Carbon preview mode connected.", { speechOnly: true, moodHint: "happy" });
-      } else {
-        setSpeakerUI(false);
-        replyText.classList.remove("muted");
-        replyText.textContent = hardwareMatched ? "Carbon Robot linked." : "Connected in Preview Mode.";
-      }
+      // Greet user with real voice through whichever speaker is selected!
+      const greeting = hardwareMatched
+        ? "Hey! Carbon is connected and ready to talk."
+        : "Carbon preview mode connected.";
+      replyText.classList.remove("muted");
+      replyText.textContent = greeting;
 
-      if (hardwareMatched) applyPostMood("happy");
+      try {
+        const res = await fetch("/speak", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: greeting, mode: "happy" }),
+        });
+        const data = await res.json();
+        if (typeof data.audio_id === "number") lastAudioId = data.audio_id;
+        if (audioOutput === "phone") {
+          playOnPhone(data.audio_id, greeting, { speechOnly: false, postMood: "happy" });
+        }
+      } catch (e) {}
     }
 
     function lockInterface() {
       isConnected = false;
       clearTimeout(postMoodTimer);
+      phonePlayer.pause();
       if ("speechSynthesis" in window) window.speechSynthesis.cancel();
-      isSpeakingLocal = false;
-      setSpeakerUI(false);
+      isPlayingPhone = false;
       appShell.classList.add("locked");
       connectGate.classList.remove("hidden");
       connectBtn.disabled = false;
       connectBtnText.textContent = "Connect to Carbon Robot";
-      gateFeedback.textContent = "Disconnected. Tap Connect to pair with Carbon Robot again.";
+      gateFeedback.textContent = "Disconnected. Tap Connect to pair again.";
       demoBypassBtn.classList.remove("visible");
       checkRobotHeartbeat();
     }
@@ -716,11 +967,10 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
       connectBtn.disabled = true;
       connectBtnText.textContent = "Handshaking with Carbon...";
       gateFeedback.textContent = "Checking live ESP32 heartbeat on Carbon Cloud...";
-      const [online] = await Promise.all([checkRobotHeartbeat(), new Promise((r) => setTimeout(r, 900))]);
+      const [online] = await Promise.all([checkRobotHeartbeat(), new Promise((r) => setTimeout(r, 850))]);
       if (online) {
         connectBtnText.textContent = "Connected!";
-        gateFeedback.textContent = "Carbon Robot detected. Unlocking interface...";
-        setTimeout(() => unlockInterface(true), 300);
+        setTimeout(() => unlockInterface(true), 260);
       } else {
         connectBtn.disabled = false;
         connectBtnText.textContent = "Retry Robot Connection";
@@ -734,30 +984,28 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
     checkRobotHeartbeat();
     setInterval(checkRobotHeartbeat, 2000);
 
-    speakerToggle.addEventListener("click", async () => {
-      if (!isConnected) return;
-      const next = !speakerOn;
-      setSpeakerUI(next);
-      if (next) {
-        try {
-          const res = await fetch("/state");
-          const data = await res.json();
-          lastReplyId = typeof data.reply_id === "number" ? data.reply_id : 0;
-        } catch (e) { lastReplyId = 0; }
-        speakText("Phone speaker enabled.", { speechOnly: true });
-      } else {
-        if ("speechSynthesis" in window) window.speechSynthesis.cancel();
-        isSpeakingLocal = false;
-      }
-    });
-
     moodChips.forEach((chip) => {
-      chip.addEventListener("click", () => {
+      chip.addEventListener("click", async () => {
         if (!isConnected) return;
         clearTimeout(postMoodTimer);
         const mode = chip.dataset.mode;
         setVisualMode(mode);
-        postState({ mode });
+        if (mode === "goku") {
+          const line = "Aaaahhh... alright, you asked for this. Super Saiyan mode activated!";
+          replyText.classList.remove("muted");
+          replyText.textContent = line;
+          const res = await fetch("/speak", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ text: line, mode: "goku" }),
+          });
+          const data = await res.json();
+          if (typeof data.audio_id === "number") lastAudioId = data.audio_id;
+          if (audioOutput === "phone") playOnPhone(data.audio_id, line, { speechOnly: true, postMood: "goku" });
+          postState({ mode: "goku" });
+        } else {
+          postState({ mode });
+        }
       });
     });
 
@@ -780,14 +1028,15 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
         const postMood = data.post_mood || "idle";
         if (data.reply) {
           replyText.textContent = data.reply;
-          if (typeof data.reply_id === "number") lastReplyId = data.reply_id;
-          if (speakerOn) {
-            speakText(data.reply, { speechOnly: false, moodHint: postMood, postMood });
+          if (typeof data.audio_id === "number") lastAudioId = data.audio_id;
+          if (audioOutput === "phone") {
+            playOnPhone(data.audio_id, data.reply, { speechOnly: false, postMood });
           } else {
+            // Hardware speaker plays directly on ESP32; reflect speaking orb here
             setVisualMode("speaking");
             setTimeout(() => {
-              if (!isSpeakingLocal) applyPostMood(postMood);
-            }, Math.min(5500, Math.max(1600, data.reply.length * 46)));
+              if (!isPlayingPhone) setVisualMode(postMood);
+            }, Math.min(6000, Math.max(2200, data.reply.length * 60)));
           }
         }
       } catch (e) {
@@ -796,11 +1045,7 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
       }
     }
 
-    sendBtn.addEventListener("click", () => {
-      const val = promptInput.value;
-      promptInput.value = "";
-      sendPrompt(val);
-    });
+    sendBtn.addEventListener("click", () => { const v = promptInput.value; promptInput.value = ""; sendPrompt(v); });
     promptInput.addEventListener("keydown", (e) => { if (e.key === "Enter") sendBtn.click(); });
 
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -810,7 +1055,6 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
       recog.interimResults = false;
       micBtn.addEventListener("click", () => {
         if (!isConnected) return;
-        if (!speakerOn) setSpeakerUI(true);
         micBtn.classList.add("recording");
         setVisualMode("listening");
         postState({ mode: "listening" });
@@ -818,44 +1062,39 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
         replyText.textContent = "Listening...";
         try { recog.start(); } catch (e) {}
       });
-      recog.onresult = (event) => {
-        micBtn.classList.remove("recording");
-        sendPrompt(event.results[0][0].transcript);
-      };
+      recog.onresult = (e) => { micBtn.classList.remove("recording"); sendPrompt(e.results[0][0].transcript); };
       recog.onerror = () => { micBtn.classList.remove("recording"); setVisualMode("idle"); postState({ mode: "idle" }); };
       recog.onend = () => micBtn.classList.remove("recording");
     } else {
       micBtn.style.display = "none";
     }
 
-    // Background sync: receives physical ESP32 reactions + voices them instantly
+    // Background sync loop
     setInterval(async () => {
       if (!isConnected) return;
       try {
         const res = await fetch("/state");
         const data = await res.json();
-        if (!isSpeakingLocal && data.mode && data.mode !== currentMode) {
-          setVisualMode(data.mode);
-        }
-        if (typeof data.reply_id === "number" && data.reply_id > lastReplyId && data.reply) {
-          lastReplyId = data.reply_id;
+        if (data.audio_output && data.audio_output !== audioOutput) syncOutputButtons(data.audio_output);
+        if (!isPlayingPhone && data.mode && data.mode !== currentMode) setVisualMode(data.mode);
+        if (typeof data.audio_id === "number" && data.audio_id > lastAudioId && data.reply) {
+          lastAudioId = data.audio_id;
           replyText.classList.remove("muted");
           replyText.textContent = data.reply;
-          if (speakerOn) {
-            speakText(data.reply, {
+          if (audioOutput === "phone") {
+            playOnPhone(data.audio_id, data.reply, {
               speechOnly: Boolean(data.speech_only),
-              moodHint: data.mode || "idle",
               postMood: data.post_mood || "idle",
             });
           }
         }
       } catch (e) {}
-    }, 450);
+    }, 550);
 
     // ================= 3D LIQUID-SILVER WEBGL ORB =================
     const canvas = document.getElementById("orbCanvas");
     const gl = canvas.getContext("webgl", { alpha: true, antialias: true, powerPreference: "high-performance" });
-    let pointerX = 0.0, pointerY = 0.0, targetPtrX = 0.0, targetPtrY = 0.0;
+    let pointerX = 0, pointerY = 0, targetPtrX = 0, targetPtrY = 0;
     window.addEventListener("pointermove", (e) => {
       targetPtrX = ((e.clientX / window.innerWidth) - 0.5) * 2.0;
       targetPtrY = ((e.clientY / window.innerHeight) - 0.5) * 2.0;
@@ -899,9 +1138,7 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
         float mapOrb(vec3 p){
           vec3 q=p; q.xz*=rot2(uTime*0.22+uMouse.x*0.45); q.yz*=rot2(uTime*0.14-uMouse.y*0.35);
           float t=uTime*uSpeed;
-          float n1=snoise(q*1.45+vec3(0.0,t*0.45,t*0.28));
-          float n2=snoise(q*2.95-vec3(t*0.55,0.0,t*0.42))*0.42;
-          return length(p)-(0.96+(n1+n2)*uAmp+sin(q.y*5.0+t*2.1)*0.015*uAmp);
+          return length(p)-(0.96+(snoise(q*1.45+vec3(0.0,t*0.45,t*0.28))+snoise(q*2.95-vec3(t*0.55,0.0,t*0.42))*0.42)*uAmp);
         }
         vec3 calcNormal(vec3 p){
           vec2 e=vec2(0.0028,-0.0028);
@@ -933,45 +1170,38 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
           float ao=clamp((length(pos)-0.86)*4.2,0.35,1.08);
           vec3 col=mix(mix(vec3(0.075,0.08,0.095),vec3(0.24,0.255,0.29),diff1),studioEnv(R),0.62+fresnel*0.34)*ao;
           col+=vec3(0.96,0.97,1.0)*spec1*1.15+vec3(0.72,0.76,0.84)*spec2*0.42+vec3(0.88,0.90,0.95)*fresnel*(0.58+uGlow*0.45);
-          col+=vec3(0.85,0.88,0.95)*fresnel*(0.5+0.5*sin(pos.y*7.0-uTime*4.5))*uGlow*0.25;
           col=pow(col/(col+vec3(0.72)),vec3(0.92));
           float ea=smoothstep(0.0,0.14,ndotv);
           gl_FragColor=vec4(mix(bgCol,col,ea),max(ea,clamp(bgHalo*1.4,0.0,1.0)));
         }
       `;
-      function compile(type, src) { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; }
-      const prog = gl.createProgram();
-      gl.attachShader(prog, compile(gl.VERTEX_SHADER, vsSrc));
-      gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fsSrc));
-      gl.linkProgram(prog); gl.useProgram(prog);
-      const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
-      const loc = gl.getAttribLocation(prog, "aPos"); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-      const uTime = gl.getUniformLocation(prog, "uTime"), uMouse = gl.getUniformLocation(prog, "uMouse");
-      const uAmp = gl.getUniformLocation(prog, "uAmp"), uSpeed = gl.getUniformLocation(prog, "uSpeed"), uGlow = gl.getUniformLocation(prog, "uGlow");
-      let curAmp = 0.045, curSpeed = 0.65, curGlow = 0.14, startMs = performance.now();
+      function compile(type, src){ const s=gl.createShader(type); gl.shaderSource(s,src); gl.compileShader(s); return s; }
+      const prog=gl.createProgram(); gl.attachShader(prog,compile(gl.VERTEX_SHADER,vsSrc)); gl.attachShader(prog,compile(gl.FRAGMENT_SHADER,fsSrc)); gl.linkProgram(prog); gl.useProgram(prog);
+      const buf=gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER,buf); gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);
+      const loc=gl.getAttribLocation(prog,"aPos"); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);
+      const uTime=gl.getUniformLocation(prog,"uTime"), uMouse=gl.getUniformLocation(prog,"uMouse");
+      const uAmp=gl.getUniformLocation(prog,"uAmp"), uSpeed=gl.getUniformLocation(prog,"uSpeed"), uGlow=gl.getUniformLocation(prog,"uGlow");
+      let curAmp=0.045, curSpeed=0.65, curGlow=0.14, startMs=performance.now();
 
-      function drawFrame(now) {
-        const t = (now - startMs) * 0.001;
-        pointerX += (targetPtrX - pointerX) * 0.06;
-        pointerY += (targetPtrY - pointerY) * 0.06;
-        let tgtAmp = 0.052, tgtSpeed = 0.72, tgtGlow = 0.18;
-        if (!isConnected) { tgtAmp = 0.036; tgtSpeed = 0.45; tgtGlow = 0.10; }
-        else if (currentMode === "listening") { tgtAmp = 0.082; tgtSpeed = 1.35; tgtGlow = 0.62; }
-        else if (currentMode === "thinking") { tgtAmp = 0.095; tgtSpeed = 2.05; tgtGlow = 0.55; }
-        else if (currentMode === "speaking") {
-          const c = 0.55 + 0.45 * Math.abs(Math.sin(t * 7.2) * Math.cos(t * 3.9));
-          tgtAmp = 0.075 + c * 0.075; tgtSpeed = 2.35; tgtGlow = 0.55 + c * 0.45;
-        } else if (currentMode === "angry" || currentMode === "goku") { tgtAmp = 0.135; tgtSpeed = 3.1; tgtGlow = 0.85; }
-        else if (currentMode === "happy" || currentMode === "love" || currentMode === "shy") { tgtAmp = 0.078; tgtSpeed = 1.45; tgtGlow = 0.50; }
-        else if (currentMode === "sad") { tgtAmp = 0.032; tgtSpeed = 0.42; tgtGlow = 0.08; }
-        else if (currentMode === "sleepy" || currentMode.startsWith("drowsy")) { tgtAmp = 0.026; tgtSpeed = 0.35; tgtGlow = 0.06; }
+      function drawFrame(now){
+        const t=(now-startMs)*0.001;
+        pointerX+=(targetPtrX-pointerX)*0.06; pointerY+=(targetPtrY-pointerY)*0.06;
+        let tgtAmp=0.052, tgtSpeed=0.72, tgtGlow=0.18;
+        if(!isConnected){ tgtAmp=0.036; tgtSpeed=0.45; tgtGlow=0.10; }
+        else if(currentMode==="listening"){ tgtAmp=0.082; tgtSpeed=1.35; tgtGlow=0.62; }
+        else if(currentMode==="thinking"){ tgtAmp=0.095; tgtSpeed=2.05; tgtGlow=0.55; }
+        else if(currentMode==="speaking"){
+          const c=0.55+0.45*Math.abs(Math.sin(t*7.2)*Math.cos(t*3.9));
+          tgtAmp=0.075+c*0.075; tgtSpeed=2.35; tgtGlow=0.55+c*0.45;
+        } else if(currentMode==="angry"||currentMode==="goku"){ tgtAmp=0.135; tgtSpeed=3.1; tgtGlow=0.85; }
+        else if(currentMode==="happy"||currentMode==="love"||currentMode==="shy"){ tgtAmp=0.078; tgtSpeed=1.45; tgtGlow=0.50; }
+        else if(currentMode==="sad"||currentMode==="sleepy"||currentMode.startsWith("drowsy")){ tgtAmp=0.028; tgtSpeed=0.35; tgtGlow=0.07; }
 
-        curAmp += (tgtAmp - curAmp) * 0.08; curSpeed += (tgtSpeed - curSpeed) * 0.06; curGlow += (tgtGlow - curGlow) * 0.08;
-        gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
-        gl.uniform1f(uTime, t); gl.uniform2f(uMouse, pointerX, pointerY);
-        gl.uniform1f(uAmp, curAmp); gl.uniform1f(uSpeed, curSpeed); gl.uniform1f(uGlow, curGlow);
-        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        curAmp+=(tgtAmp-curAmp)*0.08; curSpeed+=(tgtSpeed-curSpeed)*0.06; curGlow+=(tgtGlow-curGlow)*0.08;
+        gl.clearColor(0,0,0,0); gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.uniform1f(uTime,t); gl.uniform2f(uMouse,pointerX,pointerY);
+        gl.uniform1f(uAmp,curAmp); gl.uniform1f(uSpeed,curSpeed); gl.uniform1f(uGlow,curGlow);
+        gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
         requestAnimationFrame(drawFrame);
       }
       requestAnimationFrame(drawFrame);
