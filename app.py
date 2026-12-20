@@ -153,14 +153,20 @@ def pcm16_22k_to_u8_11k(samples_i16):
     return bytes(out)
 
 
-def mood_ffmpeg_filter(mood):
+last_tts_error = ""
+
+
+def mood_ffmpeg_filter(mood, simple=False):
     """Clean small-speaker EQ: cuts bass rattle (<220Hz), levels speech, prevents clipping."""
     m = (mood or "idle").lower()
-    tail = (
-        "highpass=f=220,lowpass=f=3800,"
-        "acompressor=threshold=-16dB:ratio=3:attack=5:release=60:makeup=2,"
-        "alimiter=limit=0.86"
-    )
+    if simple:
+        tail = "highpass=f=220,lowpass=f=3800,volume=0.88"
+    else:
+        tail = (
+            "highpass=f=220,lowpass=f=3800,"
+            "acompressor=threshold=0.16:ratio=3:attack=5:release=60:makeup=2,"
+            "alimiter=limit=0.86:level=disabled"
+        )
     if m == "goku":
         return f"aresample=24000,asetrate=24000*0.92,aresample=24000,atempo=1.08,{tail}"
     if m == "angry":
@@ -174,11 +180,13 @@ def mood_ffmpeg_filter(mood):
 
 def synthesize_voice(text, mood="idle"):
     """Synthesize clean 22.05k WAV (phone) + 11.025k 8-bit PCM (ESP32 speaker)."""
+    global last_tts_error
     clean_text = re.sub(r"[*_`#~\[\]]+", "", str(text or "")).strip()
     if not clean_text:
         return None
     ffmpeg_bin = get_ffmpeg_bin()
     if not ffmpeg_bin:
+        last_tts_error = "ffmpeg binary not found"
         return None
     m = (mood or "idle").lower()
 
@@ -187,18 +195,26 @@ def synthesize_voice(text, mood="idle"):
         gTTS(text=clean_text, lang="en", tld="com", slow=False).write_to_fp(mp3_buf)
         mp3_bytes = mp3_buf.getvalue()
 
-        cmd = [
-            ffmpeg_bin, "-hide_banner", "-loglevel", "error",
-            "-i", "pipe:0",
-            "-af", mood_ffmpeg_filter(m),
-            "-t", "4.8",
-            "-f", "s16le", "-acodec", "pcm_s16le", "-ar", "22050", "-ac", "1",
-            "pipe:1",
-        ]
-        proc = subprocess.run(cmd, input=mp3_bytes, capture_output=True, timeout=16)
-        if proc.returncode != 0 or not proc.stdout:
+        # Try full clean EQ first; fall back automatically to simple EQ if ffmpeg rejects any filter
+        proc = None
+        for simple_mode in (False, True):
+            cmd = [
+                ffmpeg_bin, "-hide_banner", "-loglevel", "error",
+                "-f", "mp3", "-i", "pipe:0",
+                "-af", mood_ffmpeg_filter(m, simple=simple_mode),
+                "-t", "4.8",
+                "-f", "s16le", "-acodec", "pcm_s16le", "-ar", "22050", "-ac", "1",
+                "pipe:1",
+            ]
+            proc = subprocess.run(cmd, input=mp3_bytes, capture_output=True, timeout=16)
+            if proc.returncode == 0 and proc.stdout:
+                break
+            last_tts_error = (proc.stderr.decode("utf-8", errors="ignore") or f"rc={proc.returncode}").strip()
+
+        if not proc or proc.returncode != 0 or not proc.stdout:
             return None
 
+        last_tts_error = ""
         speech_i16 = array.array("h")
         speech_i16.frombytes(proc.stdout)
 
@@ -209,7 +225,7 @@ def synthesize_voice(text, mood="idle"):
             combined.extend(intro)
             combined.extend(pause)
             combined.extend(speech_i16)
-            max_samples = int(22050 * 4.95)  # ~54.5 KB at 11.025 kHz (fits 56 KB ESP32 RAM)
+            max_samples = int(22050 * 4.95)
             if len(combined) > max_samples:
                 combined = combined[:max_samples]
             final_i16 = combined
@@ -221,9 +237,9 @@ def synthesize_voice(text, mood="idle"):
             "pcm11": pcm16_22k_to_u8_11k(final_i16),
         }
     except Exception as exc:
+        last_tts_error = str(exc)
         print(f"[TTS ERROR] {exc}", flush=True)
         return None
-
 
 def get_or_build_preset(cid):
     if cid not in PRESET_CLIPS:
@@ -313,8 +329,8 @@ def health():
         "ffmpeg_ready": bool(get_ffmpeg_bin()),
         "presets_cached": len(preset_audio),
         "presets_total": len(PRESET_CLIPS),
+        "last_error": last_tts_error,
     })
-
 
 @app.route("/robot/status", methods=["GET"])
 def get_robot_status():
