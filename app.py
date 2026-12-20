@@ -21,7 +21,6 @@ VALID_MOODS = {
     "drowsy1", "drowsy2", "drowsy3", "sleepy",
 }
 
-# Pre-baked reaction voice library (synced ONCE to ESP32 LittleFS for 0.02s instant playback!)
 PRESET_CLIPS = {
     "boot": ("Carbon is online and ready!", "happy"),
     "tap0": ("Ouch! Hey, why did you hit my head?", "dodge"),
@@ -58,17 +57,20 @@ carbon_state = {
     "audio_id": 0,
     "audio_url": "",
     "audio_output": "hardware",  # "hardware" (ESP32 PAM8403) | "phone" (Mobile browser)
-    "server_seq": 0,             # Increments ONLY on web/AI commands
-    "speech_only": False,        # True for physical ESP32 reactions
+    "server_seq": 0,
+    "speech_only": False,
     "updated_at": time.time(),
 }
 robot_status = {"esp_last_seen": 0.0}
 
 audio_lock = threading.Lock()
-preset_audio = {}                # clip_id -> {"pcm11": bytes, "wav22": bytes}
-audio_by_id = OrderedDict()      # audio_id -> {"pcm11": bytes, "wav22": bytes}
+prewarm_lock = threading.Lock()
+prewarm_started = False
+preset_audio = {}
+audio_by_id = OrderedDict()
 MAX_CHAT_AUDIO = 30
 FFMPEG_BIN = None
+last_tts_error = ""
 
 
 def get_ffmpeg_bin():
@@ -88,7 +90,7 @@ def get_ffmpeg_bin():
 
 
 def build_goku_powerup_pcm16(sr=22050, duration=1.05):
-    """Smooth, dramatic Goku rising 'Aaaahhh' energy swell (clean, zero harsh clipping)."""
+    """Smooth, dramatic Goku rising 'Aaaahhh' energy swell."""
     n = int(sr * duration)
     out = array.array("h", [0] * n)
     ph0 = ph1 = ph2 = ph3 = 0.0
@@ -104,7 +106,6 @@ def build_goku_powerup_pcm16(sr=22050, duration=1.05):
         else:
             env = 0.88 + 0.12 * math.sin(p * 30.0)
 
-        # Warm heroic rising chest pitch (180 Hz -> 290 Hz) + vowel "Ah" formants
         f0 = 180.0 + 110.0 * (p ** 1.2) + 4.0 * math.sin(p * 38.0)
         ph0 += two_pi * f0 / sr
         ph1 += two_pi * (f0 * 2.0) / sr
@@ -121,7 +122,6 @@ def build_goku_powerup_pcm16(sr=22050, duration=1.05):
             + 0.10 * math.sin(ph3) * (0.65 + 0.35 * math.sin(ph0))
             + aura
         )
-        # Soft tanh saturation keeps peaks lush and smooth on small speakers
         sample = math.tanh(vocal * 1.15) * env * 0.72
         out[i] = int(sample * 32767)
     return out
@@ -138,12 +138,11 @@ def pcm16_to_wav_bytes(samples_i16, sr=22050):
 
 
 def pcm16_22k_to_u8_11k(samples_i16):
-    """Exact 2:1 box-filtered downsample: 22,050 Hz 16-bit -> 11,025 Hz unsigned 8-bit."""
+    """Box-filtered 2:1 downsample: 22,050 Hz 16-bit -> 11,025 Hz unsigned 8-bit."""
     n_out = len(samples_i16) // 2
     out = bytearray(n_out)
     for i in range(n_out):
         avg = (samples_i16[2 * i] + samples_i16[2 * i + 1]) >> 1
-        # Keep clean headroom (~88%) so DAC never hits harsh distortion rails
         val = int((avg * 0.88) / 256.0) + 128
         if val < 0:
             val = 0
@@ -153,11 +152,8 @@ def pcm16_22k_to_u8_11k(samples_i16):
     return bytes(out)
 
 
-last_tts_error = ""
-
-
 def mood_ffmpeg_filter(mood, simple=False):
-    """Clean small-speaker EQ: cuts bass rattle (<220Hz), levels speech, prevents clipping."""
+    """Small-speaker EQ: cuts bass rattle (<220Hz), levels speech, stops clipping."""
     m = (mood or "idle").lower()
     if simple:
         tail = "highpass=f=220,lowpass=f=3800,volume=0.88"
@@ -195,14 +191,13 @@ def synthesize_voice(text, mood="idle"):
         gTTS(text=clean_text, lang="en", tld="com", slow=False).write_to_fp(mp3_buf)
         mp3_bytes = mp3_buf.getvalue()
 
-        # Try full clean EQ first; fall back automatically to simple EQ if ffmpeg rejects any filter
         proc = None
         for simple_mode in (False, True):
             cmd = [
                 ffmpeg_bin, "-hide_banner", "-loglevel", "error",
                 "-f", "mp3", "-i", "pipe:0",
                 "-af", mood_ffmpeg_filter(m, simple=simple_mode),
-                "-t", "4.8",
+                "-t", "4.4",
                 "-f", "s16le", "-acodec", "pcm_s16le", "-ar", "22050", "-ac", "1",
                 "pipe:1",
             ]
@@ -225,7 +220,7 @@ def synthesize_voice(text, mood="idle"):
             combined.extend(intro)
             combined.extend(pause)
             combined.extend(speech_i16)
-            max_samples = int(22050 * 4.95)
+            max_samples = int(22050 * 4.45)  # ~49 KB at 11.025 kHz (safe inside 50 KB ESP32 buffer)
             if len(combined) > max_samples:
                 combined = combined[:max_samples]
             final_i16 = combined
@@ -240,6 +235,7 @@ def synthesize_voice(text, mood="idle"):
         last_tts_error = str(exc)
         print(f"[TTS ERROR] {exc}", flush=True)
         return None
+
 
 def get_or_build_preset(cid):
     if cid not in PRESET_CLIPS:
@@ -256,7 +252,7 @@ def get_or_build_preset(cid):
 
 
 def prewarm_presets():
-    """Pre-generate all 24 EMO reaction voices in background on Render boot."""
+    global prewarm_started
     get_ffmpeg_bin()
     for cid in PRESET_CLIPS:
         try:
@@ -264,9 +260,21 @@ def prewarm_presets():
         except Exception:
             pass
     print(f"[PREWARM] Ready: {len(preset_audio)}/{len(PRESET_CLIPS)} reaction voices cached.", flush=True)
+    if len(preset_audio) < len(PRESET_CLIPS):
+        with prewarm_lock:
+            prewarm_started = False
 
 
-threading.Thread(target=prewarm_presets, daemon=True).start()
+def ensure_prewarm_started():
+    """Starts background pre-caching safely inside the live Gunicorn worker (never duplicates)."""
+    global prewarm_started
+    if len(preset_audio) >= len(PRESET_CLIPS):
+        return
+    with prewarm_lock:
+        if prewarm_started:
+            return
+        prewarm_started = True
+    threading.Thread(target=prewarm_presets, daemon=True).start()
 
 
 def store_chat_audio(bundle):
@@ -288,7 +296,6 @@ def set_state(mode=None, reply=None, post_mood=None, speech_only=False,
     aurl = None
 
     if preset_cid and preset_cid in PRESET_CLIPS:
-        # Instant! No TTS wait if prewarmed
         get_or_build_preset(preset_cid)
         aurl = f"/preset/{preset_cid}.wav"
     elif reply is not None:
@@ -324,6 +331,7 @@ def set_state(mode=None, reply=None, post_mood=None, speech_only=False,
 
 @app.route("/health", methods=["GET"])
 def health():
+    ensure_prewarm_started()
     return jsonify({
         "status": "ok",
         "ffmpeg_ready": bool(get_ffmpeg_bin()),
@@ -331,6 +339,7 @@ def health():
         "presets_total": len(PRESET_CLIPS),
         "last_error": last_tts_error,
     })
+
 
 @app.route("/robot/status", methods=["GET"])
 def get_robot_status():
@@ -361,7 +370,7 @@ def set_audio_output():
 def serve_preset_pcm(cid):
     item = get_or_build_preset(cid)
     if not item:
-        return jsonify({"error": "Preset not found"}), 404
+        return jsonify({"error": "Preset not found", "last_error": last_tts_error}), 404
     return Response(item["pcm11"], mimetype="application/octet-stream")
 
 
@@ -369,7 +378,7 @@ def serve_preset_pcm(cid):
 def serve_preset_wav(cid):
     item = get_or_build_preset(cid)
     if not item:
-        return jsonify({"error": "Preset not found"}), 404
+        return jsonify({"error": "Preset not found", "last_error": last_tts_error}), 404
     return Response(item["wav22"], mimetype="audio/wav")
 
 
@@ -404,6 +413,7 @@ def state():
             bump_seq=True,
         ))
 
+    ensure_prewarm_started()
     ua = (request.headers.get("User-Agent") or "").lower()
     src = (request.args.get("device") or request.headers.get("X-Device") or "").lower()
     if "esp32" in ua or src == "esp32":
@@ -416,7 +426,6 @@ def state():
 
 @app.route("/react", methods=["POST"])
 def react():
-    """Instant ESP32 reaction sync: updates 3D orb + phone speaker in <15ms using pre-cached clip."""
     data = request.get_json(silent=True) or {}
     cid = (data.get("clip_id") or "").strip()
     mode = (data.get("mode") or "idle").strip().lower()
@@ -1113,7 +1122,6 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
       recog.onend = () => micBtn.classList.remove("recording");
     } else micBtn.style.display = "none";
 
-    // Fast 300ms UI sync for instant reaction text & phone playback
     setInterval(async () => {
       if (!isConnected) return;
       try {
@@ -1259,6 +1267,7 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
 @app.route("/", methods=["GET"])
 @app.route("/speaker", methods=["GET"])
 def index():
+    ensure_prewarm_started()
     return render_template_string(CARBON_UI_HTML)
 
 
