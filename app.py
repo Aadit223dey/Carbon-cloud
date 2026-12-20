@@ -266,7 +266,7 @@ def synthesize_voice(text, mood="idle"):
         speech_i16.frombytes(proc.stdout)
 
         if m == "goku":
-            intro = build_goku_powerup_pcm16(sr=22050, duration=1.05)
+            intro = build_goku_powerup_pcm16(sr=22050, duration=1.35)
             pause = array.array("h", [0] * int(22050 * 0.10))
             combined = array.array("h")
             combined.extend(intro)
