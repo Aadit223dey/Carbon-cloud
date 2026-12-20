@@ -88,45 +88,97 @@ def get_ffmpeg_bin():
     except Exception:
         return None
 
-
-def build_goku_powerup_pcm16(sr=22050, duration=1.05):
-    """Smooth, dramatic Goku rising 'Aaaahhh' energy swell."""
+def build_goku_powerup_pcm16(sr=22050, duration=1.35):
+    """Realistic human vocal-tract Goku 'HAAAAAHHHHH!!' climbing scream + aura echo."""
     n = int(sr * duration)
-    out = array.array("h", [0] * n)
-    ph0 = ph1 = ph2 = ph3 = 0.0
-    two_pi = 2.0 * math.pi
-    seed = 9876543
+    raw = [0.0] * n
+    phase = 0.0
+    prev_g = 0.0
+    cycles = 0
+    seed = 733199
+
+    # 3-band resonant vocal-tract formant filter states (F1, F2, F3 for shouted 'AAAH!')
+    f_st = [[0.0, 0.0, 0.0, 0.0] for _ in range(3)]  # x1, x2, y1, y2
+    f_co = [(0.0, 0.0, 0.0, 0.0)] * 3
+
+    def set_formant(idx, fc, bw):
+        w0 = 2.0 * math.pi * fc / sr
+        q = max(1.5, fc / bw)
+        alpha = math.sin(w0) / (2.0 * q)
+        inv = 1.0 / (1.0 + alpha)
+        f_co[idx] = (alpha * inv, -alpha * inv, (-2.0 * math.cos(w0)) * inv, (1.0 - alpha) * inv)
 
     for i in range(n):
         p = i / n
-        if p < 0.14:
-            env = p / 0.14
-        elif p > 0.85:
-            env = (1.0 - p) / 0.15
+        # Update vocal-tract jaw/mouth opening every 64 samples
+        if (i & 63) == 0:
+            # Open 'AAAH' vowel brightens & projects harder as the scream climbs
+            set_formant(0, 760.0 + 170.0 * p, 115.0)   # F1 (throat/jaw)
+            set_formant(1, 1180.0 + 210.0 * p, 145.0)  # F2 (mouth)
+            set_formant(2, 2650.0 + 320.0 * p, 240.0)  # F3 (scream projection)
+
+        # Intensity envelope: sharp guttural attack -> fierce climb -> explosive climax
+        if p < 0.08:
+            env = p / 0.08
+        elif p > 0.90:
+            env = (1.0 - p) / 0.10
         else:
-            env = 0.88 + 0.12 * math.sin(p * 30.0)
+            env = 0.72 + 0.28 * ((p - 0.08) / 0.82)
 
-        f0 = 180.0 + 110.0 * (p ** 1.2) + 4.0 * math.sin(p * 38.0)
-        ph0 += two_pi * f0 / sr
-        ph1 += two_pi * (f0 * 2.0) / sr
-        ph2 += two_pi * (730.0 + 90.0 * p) / sr
-        ph3 += two_pi * (1150.0 + 120.0 * p) / sr
-
+        # Fast noise for breathy 'H' onset + throat rasp
         seed = (1103515245 * seed + 12345) & 0x7FFFFFFF
-        aura = ((seed / 0x7FFFFFFF) * 2.0 - 1.0) * 0.10 * (0.3 + 0.7 * p)
+        noise = (seed / 0x7FFFFFFF) * 2.0 - 1.0
 
-        vocal = (
-            0.42 * math.sin(ph0)
-            + 0.28 * math.sin(ph1)
-            + 0.20 * math.sin(ph2) * (0.65 + 0.35 * math.sin(ph0))
-            + 0.10 * math.sin(ph3) * (0.65 + 0.35 * math.sin(ph0))
-            + aura
-        )
-        sample = math.tanh(vocal * 1.15) * env * 0.72
-        out[i] = int(sample * 32767)
+        # Dramatic Goku pitch climb: 205 Hz chest -> 435 Hz full-power scream + vibrato + jitter
+        vib = (5.5 + 8.0 * p) * math.sin(2.0 * math.pi * (5.8 + 1.8 * p) * (i / sr))
+        f0 = 205.0 + 230.0 * (p ** 1.15) + vib + noise * (3.5 + 6.0 * p)
+
+        phase += f0 / sr
+        if phase >= 1.0:
+            phase -= 1.0
+            cycles += 1
+
+        # Rosenberg human glottal pulse waveform (real vocal cords, not sine waves)
+        if phase < 0.42:
+            g = 0.5 * (1.0 - math.cos(math.pi * phase / 0.42))
+        elif phase < 0.58:
+            g = math.cos(0.5 * math.pi * (phase - 0.42) / 0.16)
+        else:
+            g = 0.0
+
+        # Subharmonic period-doubling (real human scream throat grit) increases during climb
+        grit = 1.0 if (cycles & 1) == 0 else (1.0 - 0.42 * p)
+        glottal_deriv = (g - prev_g) * 6.5 * grit
+        prev_g = g
+
+        # Breathy 'H' push at onset + tense air friction throughout scream
+        breath_amt = 0.55 * math.exp(-p * 18.0) + 0.14 * (0.4 + 0.6 * p)
+        src = glottal_deriv + noise * breath_amt
+
+        # Pass source through the 3 human 'AAAH!' formant resonators
+        voiced = 0.0
+        gains = (1.0, 0.78, 0.52)
+        for k in range(3):
+            b0, b2, a1, a2 = f_co[k]
+            x1, x2, y1, y2 = f_st[k]
+            y = b0 * src + b2 * x2 - a1 * y1 - a2 * y2
+            f_st[k][0], f_st[k][1], f_st[k][2], f_st[k][3] = src, x1, y, y1
+            voiced += y * gains[k]
+
+        # Soft vocal overdrive + subtle rising power-aura wind
+        raw[i] = math.tanh(voiced * (1.25 + 0.85 * p)) * env * 0.78
+
+    # Add subtle arena echo so it feels epic without muddying the PAM8403 speaker
+    d1, d2 = int(sr * 0.065), int(sr * 0.130)
+    out = array.array("h", [0] * n)
+    for i in range(n):
+        s = raw[i]
+        if i >= d1:
+            s += 0.24 * raw[i - d1]
+        if i >= d2:
+            s += 0.11 * raw[i - d2]
+        out[i] = int(max(-0.90, min(0.90, s)) * 32767)
     return out
-
-
 def pcm16_to_wav_bytes(samples_i16, sr=22050):
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wf:
