@@ -68,7 +68,7 @@ prewarm_lock = threading.Lock()
 prewarm_started = False
 preset_audio = {}
 audio_by_id = OrderedDict()
-MAX_CHAT_AUDIO = 30
+MAX_CHAT_AUDIO = 15
 FFMPEG_BIN = None
 last_tts_error = ""
 
@@ -88,6 +88,7 @@ def get_ffmpeg_bin():
     except Exception:
         return None
 
+
 def build_goku_powerup_pcm16(sr=22050, duration=1.35):
     """Realistic human vocal-tract Goku 'HAAAAAHHHHH!!' climbing scream + aura echo."""
     n = int(sr * duration)
@@ -97,8 +98,7 @@ def build_goku_powerup_pcm16(sr=22050, duration=1.35):
     cycles = 0
     seed = 733199
 
-    # 3-band resonant vocal-tract formant filter states (F1, F2, F3 for shouted 'AAAH!')
-    f_st = [[0.0, 0.0, 0.0, 0.0] for _ in range(3)]  # x1, x2, y1, y2
+    f_st = [[0.0, 0.0, 0.0, 0.0] for _ in range(3)]
     f_co = [(0.0, 0.0, 0.0, 0.0)] * 3
 
     def set_formant(idx, fc, bw):
@@ -110,14 +110,11 @@ def build_goku_powerup_pcm16(sr=22050, duration=1.35):
 
     for i in range(n):
         p = i / n
-        # Update vocal-tract jaw/mouth opening every 64 samples
         if (i & 63) == 0:
-            # Open 'AAAH' vowel brightens & projects harder as the scream climbs
-            set_formant(0, 760.0 + 170.0 * p, 115.0)   # F1 (throat/jaw)
-            set_formant(1, 1180.0 + 210.0 * p, 145.0)  # F2 (mouth)
-            set_formant(2, 2650.0 + 320.0 * p, 240.0)  # F3 (scream projection)
+            set_formant(0, 760.0 + 170.0 * p, 115.0)
+            set_formant(1, 1180.0 + 210.0 * p, 145.0)
+            set_formant(2, 2650.0 + 320.0 * p, 240.0)
 
-        # Intensity envelope: sharp guttural attack -> fierce climb -> explosive climax
         if p < 0.08:
             env = p / 0.08
         elif p > 0.90:
@@ -125,11 +122,9 @@ def build_goku_powerup_pcm16(sr=22050, duration=1.35):
         else:
             env = 0.72 + 0.28 * ((p - 0.08) / 0.82)
 
-        # Fast noise for breathy 'H' onset + throat rasp
         seed = (1103515245 * seed + 12345) & 0x7FFFFFFF
         noise = (seed / 0x7FFFFFFF) * 2.0 - 1.0
 
-        # Dramatic Goku pitch climb: 205 Hz chest -> 435 Hz full-power scream + vibrato + jitter
         vib = (5.5 + 8.0 * p) * math.sin(2.0 * math.pi * (5.8 + 1.8 * p) * (i / sr))
         f0 = 205.0 + 230.0 * (p ** 1.15) + vib + noise * (3.5 + 6.0 * p)
 
@@ -138,7 +133,6 @@ def build_goku_powerup_pcm16(sr=22050, duration=1.35):
             phase -= 1.0
             cycles += 1
 
-        # Rosenberg human glottal pulse waveform (real vocal cords, not sine waves)
         if phase < 0.42:
             g = 0.5 * (1.0 - math.cos(math.pi * phase / 0.42))
         elif phase < 0.58:
@@ -146,16 +140,13 @@ def build_goku_powerup_pcm16(sr=22050, duration=1.35):
         else:
             g = 0.0
 
-        # Subharmonic period-doubling (real human scream throat grit) increases during climb
         grit = 1.0 if (cycles & 1) == 0 else (1.0 - 0.42 * p)
         glottal_deriv = (g - prev_g) * 6.5 * grit
         prev_g = g
 
-        # Breathy 'H' push at onset + tense air friction throughout scream
         breath_amt = 0.55 * math.exp(-p * 18.0) + 0.14 * (0.4 + 0.6 * p)
         src = glottal_deriv + noise * breath_amt
 
-        # Pass source through the 3 human 'AAAH!' formant resonators
         voiced = 0.0
         gains = (1.0, 0.78, 0.52)
         for k in range(3):
@@ -165,10 +156,8 @@ def build_goku_powerup_pcm16(sr=22050, duration=1.35):
             f_st[k][0], f_st[k][1], f_st[k][2], f_st[k][3] = src, x1, y, y1
             voiced += y * gains[k]
 
-        # Soft vocal overdrive + subtle rising power-aura wind
         raw[i] = math.tanh(voiced * (1.25 + 0.85 * p)) * env * 0.78
 
-    # Add subtle arena echo so it feels epic without muddying the PAM8403 speaker
     d1, d2 = int(sr * 0.065), int(sr * 0.130)
     out = array.array("h", [0] * n)
     for i in range(n):
@@ -179,6 +168,8 @@ def build_goku_powerup_pcm16(sr=22050, duration=1.35):
             s += 0.11 * raw[i - d2]
         out[i] = int(max(-0.90, min(0.90, s)) * 32767)
     return out
+
+
 def pcm16_to_wav_bytes(samples_i16, sr=22050):
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wf:
@@ -226,8 +217,10 @@ def mood_ffmpeg_filter(mood, simple=False):
     return f"aresample=24000,asetrate=24000*1.12,aresample=24000,atempo=0.94,{tail}"
 
 
-def synthesize_voice(text, mood="idle"):
-    """Synthesize clean 22.05k WAV (phone) + 11.025k 8-bit PCM (ESP32 speaker)."""
+def synthesize_voice(text, mood="idle", max_duration=None):
+    """Synthesize clean 22.05k WAV (phone) + 11.025k 8-bit PCM (ESP32 speaker).
+    max_duration=None allows full-length unlimited streaming replies.
+    """
     global last_tts_error
     clean_text = re.sub(r"[*_`#~\[\]]+", "", str(text or "")).strip()
     if not clean_text:
@@ -249,11 +242,14 @@ def synthesize_voice(text, mood="idle"):
                 ffmpeg_bin, "-hide_banner", "-loglevel", "error",
                 "-f", "mp3", "-i", "pipe:0",
                 "-af", mood_ffmpeg_filter(m, simple=simple_mode),
-                "-t", "4.4",
+            ]
+            if max_duration is not None:
+                cmd.extend(["-t", str(max_duration)])
+            cmd.extend([
                 "-f", "s16le", "-acodec", "pcm_s16le", "-ar", "22050", "-ac", "1",
                 "pipe:1",
-            ]
-            proc = subprocess.run(cmd, input=mp3_bytes, capture_output=True, timeout=16)
+            ])
+            proc = subprocess.run(cmd, input=mp3_bytes, capture_output=True, timeout=35)
             if proc.returncode == 0 and proc.stdout:
                 break
             last_tts_error = (proc.stderr.decode("utf-8", errors="ignore") or f"rc={proc.returncode}").strip()
@@ -272,9 +268,10 @@ def synthesize_voice(text, mood="idle"):
             combined.extend(intro)
             combined.extend(pause)
             combined.extend(speech_i16)
-            max_samples = int(22050 * 4.45)  # ~49 KB at 11.025 kHz (safe inside 50 KB ESP32 buffer)
-            if len(combined) > max_samples:
-                combined = combined[:max_samples]
+            if max_duration is not None:
+                max_samples = int(22050 * max_duration)
+                if len(combined) > max_samples:
+                    combined = combined[:max_samples]
             final_i16 = combined
         else:
             final_i16 = speech_i16
@@ -296,7 +293,8 @@ def get_or_build_preset(cid):
         if cid in preset_audio:
             return preset_audio[cid]
     text, mood = PRESET_CLIPS[cid]
-    bundle = synthesize_voice(text, mood=mood)
+    # Keep short flash-cached presets within the 48 KB ESP32 preset buffer
+    bundle = synthesize_voice(text, mood=mood, max_duration=4.4)
     if bundle:
         with audio_lock:
             preset_audio[cid] = bundle
@@ -351,7 +349,8 @@ def set_state(mode=None, reply=None, post_mood=None, speech_only=False,
         get_or_build_preset(preset_cid)
         aurl = f"/preset/{preset_cid}.wav"
     elif reply is not None:
-        bundle = synthesize_voice(reply, mood=voice_mood or mode or "idle")
+        # Unlimited speech duration for chat and /speak
+        bundle = synthesize_voice(reply, mood=voice_mood or mode or "idle", max_duration=None)
         if bundle:
             aid = store_chat_audio(bundle)
             aurl = f"/audio/{aid}.wav"
@@ -423,7 +422,11 @@ def serve_preset_pcm(cid):
     item = get_or_build_preset(cid)
     if not item:
         return jsonify({"error": "Preset not found", "last_error": last_tts_error}), 404
-    return Response(item["pcm11"], mimetype="application/octet-stream")
+    return Response(
+        item["pcm11"],
+        mimetype="application/octet-stream",
+        headers={"Content-Length": str(len(item["pcm11"])), "Cache-Control": "no-store"},
+    )
 
 
 @app.route("/preset/<cid>.wav", methods=["GET"])
@@ -431,7 +434,11 @@ def serve_preset_wav(cid):
     item = get_or_build_preset(cid)
     if not item:
         return jsonify({"error": "Preset not found", "last_error": last_tts_error}), 404
-    return Response(item["wav22"], mimetype="audio/wav")
+    return Response(
+        item["wav22"],
+        mimetype="audio/wav",
+        headers={"Content-Length": str(len(item["wav22"])), "Cache-Control": "no-store"},
+    )
 
 
 @app.route("/audio/<int:aid>.pcm", methods=["GET"])
@@ -440,7 +447,11 @@ def serve_pcm11(aid):
         item = audio_by_id.get(aid)
     if not item:
         return jsonify({"error": "Audio clip expired"}), 404
-    return Response(item["pcm11"], mimetype="application/octet-stream")
+    return Response(
+        item["pcm11"],
+        mimetype="application/octet-stream",
+        headers={"Content-Length": str(len(item["pcm11"])), "Cache-Control": "no-store"},
+    )
 
 
 @app.route("/audio/<int:aid>.wav", methods=["GET"])
@@ -449,7 +460,11 @@ def serve_wav22(aid):
         item = audio_by_id.get(aid)
     if not item:
         return jsonify({"error": "Audio clip expired"}), 404
-    return Response(item["wav22"], mimetype="audio/wav")
+    return Response(
+        item["wav22"],
+        mimetype="audio/wav",
+        headers={"Content-Length": str(len(item["wav22"])), "Cache-Control": "no-store"},
+    )
 
 
 @app.route("/state", methods=["GET", "POST"])
@@ -552,31 +567,43 @@ def chat():
         "[MOOD:sad] for insults or mean remarks like 'you are bad' or 'you know nothing', "
         "[MOOD:surprised] for shocking facts, "
         "[MOOD:angry] only if playfully provoked. "
-        "After the tag, reply naturally in 1 to 2 snappy spoken sentences (maximum 18 words) with no markdown, asterisks, or emojis.\n\n"
+        "After the tag, reply naturally for speaking aloud with no markdown, bullet points, asterisks, or emojis. "
+        "For normal chat or quick questions, answer in 1 to 2 complete spoken sentences. "
+        "If the user asks for details, an explanation, a story, or a step-by-step answer, give a clear, complete spoken answer "
+        "and always finish your final sentence cleanly.\n\n"
         f"User: {prompt}"
     )
-    payload = {"contents": [{"parts": [{"text": system_prompt}]}]}
 
     last_error = ""
     for model_name in candidate_models:
         try:
+            gen_cfg = {
+                "temperature": 0.7,
+                "maxOutputTokens": 1024,
+            }
+            payload = {
+                "contents": [{"parts": [{"text": system_prompt}]}],
+                "generationConfig": gen_cfg,
+            }
             url = (
                 "https://generativelanguage.googleapis.com/v1beta/models/"
                 f"{model_name}:generateContent?key={api_key}"
             )
-            resp = requests.post(url, json=payload, timeout=20)
+            resp = requests.post(url, json=payload, timeout=25)
             if resp.status_code == 404:
                 last_error = f"Model {model_name} unavailable"
                 continue
             resp.raise_for_status()
             body = resp.json()
-            raw_text = (
+            parts = (
                 body.get("candidates", [{}])[0]
                 .get("content", {})
-                .get("parts", [{}])[0]
-                .get("text", "")
-                .strip()
+                .get("parts", [])
             )
+            raw_text = "".join(
+                p.get("text", "") for p in parts if isinstance(p, dict) and not p.get("thought")
+            ).strip()
+
             detected_mood = "idle"
             match = re.match(r"^\[MOOD:([a-zA-Z]+)\]\s*", raw_text)
             if match:
@@ -763,7 +790,7 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
       background: rgba(255, 255, 255, 0.04); border: 1px solid var(--border);
       font-size: 11px; font-weight: 600; letter-spacing: 0.16em; text-transform: uppercase; color: var(--silver);
     }
-    .reply-text { font-size: clamp(14px, 2vw, 16px); line-height: 1.5; color: #d6dae2; min-height: 44px; max-height: 88px; overflow-y: auto; }
+    .reply-text { font-size: clamp(14px, 2vw, 16px); line-height: 1.5; color: #d6dae2; min-height: 44px; max-height: 120px; overflow-y: auto; }
     .reply-text.muted { color: var(--text-muted); font-size: 13px; }
 
     footer { display: flex; flex-direction: column; align-items: center; gap: 11px; width: 100%; }
@@ -926,6 +953,12 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
     const phonePlayer    = document.getElementById("phonePlayer");
     const moodChips      = Array.from(document.querySelectorAll(".mood-chip"));
 
+    function stopPhoneSpeech() {
+      phonePlayer.pause();
+      if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+      isPlayingPhone = false;
+    }
+
     function syncOutputButtons(target) {
       audioOutput = target;
       const isHw = (target === "hardware");
@@ -952,9 +985,7 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
           replyText.textContent = "Voice routed to Phone Speaker (HD audio).";
         }
       } else {
-        phonePlayer.pause();
-        if ("speechSynthesis" in window) window.speechSynthesis.cancel();
-        isPlayingPhone = false;
+        stopPhoneSpeech();
         if (announce) {
           replyText.classList.remove("muted");
           replyText.textContent = "Voice routed to Carbon Hardware Speaker.";
@@ -1000,6 +1031,7 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
       if (audioOutput !== "phone") return;
       const { speechOnly = false, postMood = "idle" } = opts;
       clearTimeout(postMoodTimer);
+      stopPhoneSpeech();
 
       const onStart = () => {
         if (!speechOnly) { isPlayingPhone = true; setVisualMode("speaking"); postState({ mode: "speaking" }); }
@@ -1009,7 +1041,6 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
       };
 
       if (audioUrl) {
-        phonePlayer.pause();
         phonePlayer.src = `${audioUrl}?t=${Date.now()}`;
         phonePlayer.onplay = onStart;
         phonePlayer.onended = onEnd;
@@ -1074,9 +1105,7 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
 
     function lockInterface() {
       isConnected = false; clearTimeout(postMoodTimer);
-      phonePlayer.pause();
-      if ("speechSynthesis" in window) window.speechSynthesis.cancel();
-      isPlayingPhone = false;
+      stopPhoneSpeech();
       appShell.classList.add("locked");
       connectGate.classList.remove("hidden");
       connectBtn.disabled = false;
@@ -1111,6 +1140,7 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
       chip.addEventListener("click", async () => {
         if (!isConnected) return;
         clearTimeout(postMoodTimer);
+        stopPhoneSpeech();
         const mode = chip.dataset.mode;
         setVisualMode(mode);
         if (mode === "goku") {
@@ -1130,6 +1160,7 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
       const prompt = (text || "").trim();
       if (!prompt) return;
       clearTimeout(postMoodTimer);
+      stopPhoneSpeech();
       replyText.classList.remove("muted");
       replyText.textContent = "Thinking...";
       setVisualMode("thinking");
@@ -1149,7 +1180,9 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
             playOnPhone(data.audio_url, data.reply, { speechOnly: false, postMood });
           } else {
             setVisualMode("speaking");
-            setTimeout(() => { if (!isPlayingPhone) setVisualMode(postMood); }, Math.min(5000, Math.max(1800, data.reply.length * 55)));
+            postMoodTimer = setTimeout(() => {
+              if (!isPlayingPhone) setVisualMode(postMood);
+            }, Math.min(60000, Math.max(1800, data.reply.length * 65)));
           }
         }
       } catch (e) { replyText.textContent = "Could not reach Carbon backend."; setVisualMode("idle"); }
@@ -1164,6 +1197,7 @@ CARBON_UI_HTML = r"""<!DOCTYPE html>
       recog.lang = "en-IN"; recog.interimResults = false;
       micBtn.addEventListener("click", () => {
         if (!isConnected) return;
+        stopPhoneSpeech();
         micBtn.classList.add("recording");
         setVisualMode("listening"); postState({ mode: "listening" });
         replyText.classList.remove("muted"); replyText.textContent = "Listening...";
